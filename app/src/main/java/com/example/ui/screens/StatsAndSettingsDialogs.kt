@@ -1,0 +1,246 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.auth.AuthenticatedUser
+import com.example.auth.GoogleSignInButton
+import com.example.data.BackendConnectionState
+import com.example.data.CloudSqlApiClient
+import com.example.data.StudioCatalog
+import com.example.ui.StudioUiState
+import com.example.ui.theme.BeerAmber
+import com.example.ui.theme.CarbonChip
+import com.example.ui.theme.CarbonElevated
+import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.LiveRed
+import com.example.ui.theme.StudioBlue
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+
+@Composable
+fun StatsDialog(state: StudioUiState, onDismiss: () -> Unit) {
+    val totals = state.activitySessions
+        .groupBy { it.activityId }
+        .mapValues { (_, list) ->
+            list.sumOf { ((it.endedAt ?: state.nowMs) - it.startedAt).coerceAtLeast(0L) / 1000L }
+        }
+        .entries
+        .sortedByDescending { it.value }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CarbonElevated,
+        title = { Text("📊 Studio Statistics", color = TextPrimary) },
+        text = {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CarbonChip,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Big-Screen Watch Time", style = MaterialTheme.typography.labelLarge, color = StudioBlue)
+                            Text(
+                                StudioCatalog.formatDuration(state.roomState.watchTimeSeconds),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = TextPrimary,
+                            )
+                        }
+                    }
+                }
+                item {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatMiniCard("Drinks", "${state.roomState.rafaelDrinks + state.roomState.texasDrinks}", Modifier.weight(1f))
+                        StatMiniCard("Water", "${state.roomState.rafaelWater + state.roomState.texasWater}", Modifier.weight(1f))
+                        StatMiniCard("Matches", "${state.rumbleMatches.size}", Modifier.weight(1f))
+                    }
+                }
+                item {
+                    Text("Activity Totals", style = MaterialTheme.typography.labelLarge, color = EmeraldLive)
+                }
+                if (totals.isEmpty()) {
+                    item { Text("No activity sessions logged yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
+                } else {
+                    items(totals, key = { it.key }) { (actId, secs) ->
+                        val act = StudioCatalog.activityOf(actId)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("${act.emoji} ${act.label}", style = MaterialTheme.typography.bodySmall, color = TextPrimary)
+                            Text(StudioCatalog.formatDuration(secs), style = MaterialTheme.typography.labelLarge, color = StudioBlue)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun StatMiniCard(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(10.dp), color = CarbonChip) {
+        Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(value, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        }
+    }
+}
+
+@Composable
+fun SettingsDialog(
+    state: StudioUiState,
+    onReconnectBackend: () -> Unit,
+    onGoogleAuthSuccess: (AuthenticatedUser) -> Unit,
+    onGoogleAuthError: (String) -> Unit,
+    onSignOut: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val backend = state.backendStatus
+    val statusColor = when (backend.state) {
+        BackendConnectionState.CONNECTED -> EmeraldLive
+        BackendConnectionState.CONNECTING -> StudioBlue
+        BackendConnectionState.ERROR -> LiveRed
+        else -> BeerAmber
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CarbonElevated,
+        title = { Text("Big Dick Radio · v${StudioCatalog.APP_VERSION}", color = TextPrimary) },
+        text = {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text("Cloud SQL Backend & Google Sign-In", style = MaterialTheme.typography.labelLarge, color = StudioBlue)
+                }
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CarbonChip,
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(backend.message, style = MaterialTheme.typography.bodySmall, color = statusColor)
+                            if (backend.specSummary != null) {
+                                Text(
+                                    "Server API: ${backend.specSummary}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldLive,
+                                )
+                            }
+                            if (backend.maxPhotoBytes != null && backend.maxPhotoBytes > 0L) {
+                                val mb = backend.maxPhotoBytes / (1024L * 1024L)
+                                Text(
+                                    "WS: ${backend.wsPath ?: "/ws"} · Max photo: ${mb} MB",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            if (!CloudSqlApiClient.isConfigured) {
+                                Text(
+                                    "Add BACKEND_API_URL in AI Studio Secrets (your web app's HTTPS origin) to enable live Cloud SQL & WebSocket sync.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            if (backend.userEmail != null) {
+                                Text(
+                                    "Account: ${backend.userName ?: ""} (${backend.userEmail})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                                val wsLabel = when {
+                                    backend.wsConnected -> "WebSocket (${backend.wsPath ?: "/ws"}): connected"
+                                    backend.state == BackendConnectionState.CONNECTED ->
+                                        "WebSocket (${backend.wsPath ?: "/ws"}): unavailable — live REST sync active"
+                                    else -> "WebSocket (${backend.wsPath ?: "/ws"}): offline / reconnecting"
+                                }
+                                Text(
+                                    wsLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (backend.wsConnected) EmeraldLive else BeerAmber,
+                                )
+                                if (!backend.wsConnected && !backend.wsNote.isNullOrBlank()) {
+                                    Text(
+                                        backend.wsNote,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = onReconnectBackend,
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("backend_reconnect_button"),
+                                    ) {
+                                        Text("Sync / Reconnect", color = StudioBlue)
+                                    }
+                                    TextButton(
+                                        onClick = onSignOut,
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("backend_signout_button"),
+                                    ) {
+                                        Text("Sign out", color = LiveRed)
+                                    }
+                                }
+                            } else {
+                                GoogleSignInButton(
+                                    onAuthSuccess = onGoogleAuthSuccess,
+                                    onAuthError = onGoogleAuthError,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    Text("Release Notes", style = MaterialTheme.typography.labelLarge, color = EmeraldLive)
+                }
+                items(StudioCatalog.RELEASE_NOTES, key = { it.version }) { note ->
+                    Surface(shape = RoundedCornerShape(12.dp), color = CarbonChip, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Version ${note.version}", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                            note.changes.forEach { change ->
+                                Text("• $change", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Done")
+            }
+        },
+    )
+}

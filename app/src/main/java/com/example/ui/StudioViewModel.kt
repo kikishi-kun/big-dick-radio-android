@@ -1,0 +1,1726 @@
+package com.example.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.audio.PlaybackStatus
+import com.example.audio.RadioAudioPlayer
+import com.example.audio.RadioPlayerState
+import com.example.auth.AuthenticatedUser
+import com.example.auth.getFreshFirebaseIdToken
+import com.example.data.ActivitySessionEntity
+import com.example.data.BackendConnectionState
+import com.example.data.BackendStatus
+import com.example.data.ChatMessageEntity
+import com.example.data.CloudSqlApiClient
+import com.example.data.CustomStationEntity
+import com.example.data.HttpAuthException
+import com.example.data.QueueItemEntity
+import com.example.data.RadioCategory
+import com.example.data.RadioGenre
+import com.example.data.RadioMood
+import com.example.data.RadioStation
+import com.example.data.RecommendationEntity
+import com.example.data.RemoteMe
+import com.example.data.RemotePlaybackSync
+import com.example.data.RoomStateEntity
+import com.example.data.RoomUser
+import com.example.data.RumbleMatchEntity
+import com.example.data.StudioCatalog
+import com.example.data.StudioDatabase
+import com.example.data.StudioRepository
+import com.example.notifications.BackgroundSyncController
+import com.example.notifications.BackgroundSyncStatus
+import com.example.notifications.NotificationCenter
+import com.example.notifications.NotificationKind
+import com.example.notifications.NotificationLogEntry
+import com.example.notifications.NotificationSettings
+import com.example.notifications.RoomNotificationManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.WebSocket
+import org.json.JSONObject
+import kotlin.random.Random
+
+enum class QueueSortMode(val label: String) {
+    TOP("Top"),
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+}
+
+data class ReactionParticle(
+    val id: Long,
+    val emoji: String,
+    val xFraction: Float,
+    val createdAt: Long,
+)
+
+data class RumbleStats(
+    val strength: Int,
+    val speed: Int,
+    val endurance: Int,
+    val chaos: Int,
+    val luck: Int,
+)
+
+data class LiveRumbleFeed(
+    val isFighting: Boolean = false,
+    val rafaelHp: Int = 100,
+    val texasHp: Int = 100,
+    val lines: List<String> = emptyList(),
+    val lastWinner: String? = null,
+)
+
+data class BeerCheerEvent(
+    val senderName: String,
+    val totalDrinks: Int,
+    val id: Long,
+)
+
+data class VideoPlaybackSync(
+    val playbackKey: String = "",
+    val remoteQueueId: String? = null,
+    val url: String? = null,
+    val startedAtMs: Long? = null,
+    val explicitPositionSec: Long? = null,
+    val isRemotelyActive: Boolean = false,
+    val syncRevision: Long = 0L,
+) {
+    fun computeTargetPositionSeconds(nowMs: Long): Long {
+        if (explicitPositionSec != null && explicitPositionSec >= 0L) {
+            return explicitPositionSec
+        }
+        val started = startedAtMs ?: return 0L
+        return ((nowMs - started) / 1000L).coerceAtLeast(0L)
+    }
+}
+
+data class StudioUiState(
+    val roomState: RoomStateEntity = RoomStateEntity(),
+    val queue: List<QueueItemEntity> = emptyList(),
+    val queueSort: QueueSortMode = QueueSortMode.TOP,
+    val chatMessages: List<ChatMessageEntity> = emptyList(),
+    val recommendations: List<RecommendationEntity> = emptyList(),
+    val customStations: List<CustomStationEntity> = emptyList(),
+    val activitySessions: List<ActivitySessionEntity> = emptyList(),
+    val rumbleMatches: List<RumbleMatchEntity> = emptyList(),
+    val radioState: RadioPlayerState = RadioPlayerState(),
+    val onAirSeconds: Long = 0L,
+    val sleepTimerRemainingSec: Long? = null,
+    val nowMs: Long = System.currentTimeMillis(),
+    val isVideoPlaying: Boolean = true,
+    val videoSync: VideoPlaybackSync = VideoPlaybackSync(),
+    val reactionParticles: List<ReactionParticle> = emptyList(),
+    val beerCheer: BeerCheerEvent? = null,
+    val liveRumble: LiveRumbleFeed = LiveRumbleFeed(),
+    val toastMessage: String? = null,
+    val backendStatus: BackendStatus = BackendStatus(),
+    val showAuthPrompt: Boolean = false,
+    val notificationSettings: NotificationSettings = NotificationSettings(),
+    val notificationInbox: List<NotificationLogEntry> = emptyList(),
+    val backgroundSyncStatus: BackgroundSyncStatus = BackgroundSyncStatus(),
+    val activeUserIdVerified: String? = null,
+) {
+    val unreadNotificationCount: Int
+        get() = notificationInbox.count { !it.isRead }
+    val activeUser: RoomUser
+        get() = (activeUserIdVerified?.let { id -> RoomUser.entries.find { it.id == id } })
+            ?: RoomUser.entries.find { it.id == roomState.activeUserId }
+            ?: RoomUser.RAFAEL
+
+    val isIdentityVerified: Boolean
+        get() = activeUserIdVerified != null
+
+    fun isOwnUser(user: RoomUser): Boolean =
+        activeUserIdVerified != null && activeUserIdVerified == user.id
+
+    fun isOwnItem(ownerUserId: String): Boolean =
+        activeUserIdVerified != null && ownerUserId.isNotBlank() && activeUserIdVerified == ownerUserId
+
+    fun displayNameOf(user: RoomUser): String = when (user) {
+        RoomUser.RAFAEL -> roomState.rafaelDisplayName.ifBlank { user.displayName }
+        RoomUser.TEXAS -> roomState.texasDisplayName.ifBlank { user.displayName }
+    }
+
+    fun displayNameOfId(userId: String): String = when (userId) {
+        RoomUser.RAFAEL.id -> displayNameOf(RoomUser.RAFAEL)
+        RoomUser.TEXAS.id -> displayNameOf(RoomUser.TEXAS)
+        else -> "Room member"
+    }
+
+    fun statusesFor(user: RoomUser): Set<String> {
+        val csv = if (user == RoomUser.RAFAEL) roomState.rafaelStatusesCsv else roomState.texasStatusesCsv
+        return csv.split(",").filter { it.isNotBlank() }.toSet()
+    }
+
+    val allStations: List<RadioStation>
+        get() = StudioCatalog.BUILTIN_STATIONS + customStations.map { custom ->
+            RadioStation(
+                id = "custom-${custom.id}",
+                name = custom.name,
+                category = RadioCategory.entries.find { it.id == custom.categoryId } ?: RadioCategory.MUSIC,
+                genre = RadioGenre.POP,
+                streamUrl = custom.streamUrl,
+                source = "Custom stream",
+                country = "Custom",
+                flag = "📡",
+                tagline = custom.streamUrl,
+                isCustom = true,
+                addedBy = custom.addedBy,
+            )
+        }
+
+    val favoriteStationIds: Set<String>
+        get() = roomState.favoriteStationIdsCsv.split(",").filter { it.isNotBlank() }.toSet()
+
+    val recentStationIds: List<String>
+        get() = roomState.recentStationIdsCsv.split(",").filter { it.isNotBlank() }
+
+    val activeStatusKeys: Set<String>
+        get() = statusesFor(activeUser)
+
+    val sortedQueue: List<QueueItemEntity>
+        get() = when (queueSort) {
+            QueueSortMode.TOP -> queue.sortedWith(compareByDescending<QueueItemEntity> { it.score }.thenBy { it.createdAt })
+            QueueSortMode.NEWEST -> queue.sortedByDescending { it.createdAt }
+            QueueSortMode.OLDEST -> queue.sortedBy { it.createdAt }
+        }
+
+    val currentQueueItem: QueueItemEntity?
+        get() = queue.find { it.id == roomState.currentQueueId } ?: sortedQueue.firstOrNull()
+
+    val activeRafaelSession: ActivitySessionEntity?
+        get() = activitySessions.firstOrNull { it.userId == RoomUser.RAFAEL.id && it.endedAt == null }
+
+    val activeTexasSession: ActivitySessionEntity?
+        get() = activitySessions.firstOrNull { it.userId == RoomUser.TEXAS.id && it.endedAt == null }
+
+    val topReactedVideos: List<QueueItemEntity>
+        get() = queue.filter { it.totalReactions >= StudioCatalog.MIN_TOP_REACTIONS }
+            .sortedByDescending { it.totalReactions }
+}
+
+class StudioViewModel(
+    application: Application,
+    private val authorizedUser: AuthenticatedUser,
+    initialRemoteMe: RemoteMe,
+    private val onAccessRevoked: () -> Unit,
+) : AndroidViewModel(application) {
+    private val repository = StudioRepository(StudioDatabase.getInstance(application).studioDao())
+    private val radioPlayer = RadioAudioPlayer()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var sessionRevoked = false
+
+    private val _queueSort = MutableStateFlow(QueueSortMode.TOP)
+    private val _onAirSeconds = MutableStateFlow(0L)
+    private val _sleepRemaining = MutableStateFlow<Long?>(null)
+    private val _nowMs = MutableStateFlow(System.currentTimeMillis())
+    private val _isVideoPlaying = MutableStateFlow(true)
+    private val _videoSync = MutableStateFlow(VideoPlaybackSync())
+    private val _particles = MutableStateFlow<List<ReactionParticle>>(emptyList())
+    private val _beerCheer = MutableStateFlow<BeerCheerEvent?>(null)
+    private val _liveRumble = MutableStateFlow(LiveRumbleFeed())
+    private val _toast = MutableStateFlow<String?>(null)
+    private val _authUser = MutableStateFlow<AuthenticatedUser?>(authorizedUser)
+    private val _activeUserIdVerified = MutableStateFlow<String?>(null)
+    private var activeWebSocket: WebSocket? = null
+    private var reconnectJob: Job? = null
+    private var restPollJob: Job? = null
+    private var invalidateSyncJob: Job? = null
+    private var reconnectAttempt = 0
+    private var lastRestSyncOk = false
+    private var wsGot404 = false
+    private var remoteUserId: String? = initialRemoteMe.userId
+    private var lastRemotePlaybackKey: String? = null
+    private var userPausedPlaybackKey: String? = null
+    private var lastAutoAdvancedRemoteId: String? = null
+    private var syncedMaps = StudioRepository.SyncedIdMaps(emptyMap(), emptyMap(), emptyMap(), emptyMap())
+    private val _backendStatus = MutableStateFlow(
+        BackendStatus(
+            BackendConnectionState.CONNECTING,
+            "Connecting as ${authorizedUser.displayName}…",
+            userEmail = authorizedUser.email,
+            userName = authorizedUser.displayName,
+        )
+    )
+    private val _showAuthPrompt = MutableStateFlow(false)
+    private val _notificationSettings = NotificationCenter.settings
+    private val _notificationInbox = NotificationCenter.inbox
+    private val _backgroundSyncStatus = NotificationCenter.backgroundStatus
+
+    companion object {
+        fun provideFactory(
+            application: Application,
+            user: AuthenticatedUser,
+            remoteMe: RemoteMe,
+            onAccessRevoked: () -> Unit,
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                if (modelClass.isAssignableFrom(StudioViewModel::class.java)) {
+                    return StudioViewModel(application, user, remoteMe, onAccessRevoked) as T
+                }
+                throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+            }
+        }
+    }
+
+    private val persistedFlow = combine(
+        repository.roomState,
+        repository.queueItems,
+        repository.chatMessages,
+        repository.recommendations,
+        repository.customStations,
+    ) { room, queue, chat, recs, custom ->
+        PersistedBundle(room, queue, chat, recs, custom)
+    }
+
+    private val extraPersistedFlow = combine(
+        repository.activitySessions,
+        repository.rumbleMatches,
+        radioPlayer.state,
+        _queueSort,
+    ) { sessions, matches, radio, sort ->
+        ExtraBundle(sessions, matches, radio, sort)
+    }
+
+    private val ephemeralFlow = combine(
+        _onAirSeconds,
+        _sleepRemaining,
+        _nowMs,
+        _isVideoPlaying,
+        _particles,
+    ) { onAir, sleep, now, playing, particles ->
+        EphemeralBundle(onAir, sleep, now, playing, particles)
+    }
+
+    private val overlaysFlow = combine(
+        _beerCheer,
+        _liveRumble,
+        _toast,
+        _backendStatus,
+        _showAuthPrompt,
+    ) { cheer, rumble, toast, backend, showAuth ->
+        OverlayBundle(cheer, rumble, toast, backend, showAuth)
+    }
+
+    private val notifBundleFlow = combine(
+        _notificationSettings,
+        _notificationInbox,
+        _backgroundSyncStatus,
+        _activeUserIdVerified,
+        _videoSync,
+    ) { settings, inbox, bgStatus, verifiedId, videoSync ->
+        NotifBundle(settings, inbox, bgStatus, verifiedId, videoSync)
+    }
+
+    val uiState: StateFlow<StudioUiState> = combine(
+        persistedFlow,
+        extraPersistedFlow,
+        ephemeralFlow,
+        overlaysFlow,
+        notifBundleFlow,
+    ) { persisted, extra, eph, overlays, notif ->
+        StudioUiState(
+            roomState = persisted.room,
+            queue = persisted.queue,
+            queueSort = extra.sort,
+            chatMessages = persisted.chat,
+            recommendations = persisted.recs,
+            customStations = persisted.custom,
+            activitySessions = extra.sessions,
+            rumbleMatches = extra.matches,
+            radioState = extra.radio,
+            onAirSeconds = eph.onAir,
+            sleepTimerRemainingSec = eph.sleep,
+            nowMs = eph.now,
+            isVideoPlaying = eph.playing,
+            videoSync = notif.videoSync,
+            reactionParticles = eph.particles,
+            beerCheer = overlays.cheer,
+            liveRumble = overlays.rumble,
+            toastMessage = overlays.toast,
+            backendStatus = overlays.backendStatus,
+            showAuthPrompt = overlays.showAuthPrompt,
+            notificationSettings = notif.settings,
+            notificationInbox = notif.inbox,
+            backgroundSyncStatus = notif.bgStatus,
+            activeUserIdVerified = notif.verifiedId,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioUiState())
+
+    init {
+        if (!CloudSqlApiClient.isConfigured || !CloudSqlApiClient.isAuthorizedMe(initialRemoteMe, authorizedUser.uid)) {
+            revokeSessionAndNotify()
+        } else {
+            NotificationCenter.ensureInitialized(application)
+            NotificationCenter.setApprovedFirebaseUid(application, authorizedUser.uid)
+            NotificationCenter.saveRemoteUserId(application, initialRemoteMe.userId)
+            BackgroundSyncController.sync(application, allowStartService = true)
+            NotificationCenter.registerSavedFcmTokenIfNeeded(application)
+            BackgroundSyncController.refreshFcmToken(application)
+            viewModelScope.launch {
+                discoverBackendSpec()
+                val synced = syncSnapshotFromBackend(showToast = false)
+                if (synced && !sessionRevoked) {
+                    connectWebSocket()
+                }
+            }
+        }
+        viewModelScope.launch {
+            var tickCount = 0
+            while (true) {
+                delay(1000L)
+                tickCount++
+                val now = System.currentTimeMillis()
+                _nowMs.value = now
+                // Clean up old reaction particles
+                _particles.update { list -> list.filter { now - it.createdAt < 2600L } }
+                // Radio on-air counter & sleep timer
+                if (radioPlayer.state.value.status == PlaybackStatus.PLAYING) {
+                    _onAirSeconds.update { it + 1 }
+                    val remaining = _sleepRemaining.value
+                    if (remaining != null) {
+                        if (remaining <= 1L) {
+                            _sleepRemaining.value = null
+                            radioPlayer.stop()
+                            _toast.value = "Sleep timer finished — radio paused."
+                        } else {
+                            _sleepRemaining.value = remaining - 1
+                        }
+                    }
+                }
+                // Count watch time while big-screen playback is toggled on
+                if (_isVideoPlaying.value && tickCount % 5 == 0 && hasAuthorizedSession()) {
+                    repository.updateRoomState { it.copy(watchTimeSeconds = it.watchTimeSeconds + 5) }
+                }
+                // Periodic safety-net snapshot sync every 15s even while WS is open
+                if (tickCount % 15 == 0 && hasAuthorizedSession() && activeWebSocket != null) {
+                    viewModelScope.launch {
+                        syncSnapshotFromBackend(showToast = false)
+                    }
+                }
+                // Presence heartbeat every 30s while signed in & configured
+                if (tickCount % 30 == 0 && hasAuthorizedSession()) {
+                    viewModelScope.launch {
+                        CloudSqlApiClient.sendHeartbeat().onFailure { err ->
+                            if (err is HttpAuthException) revokeSessionAndNotify()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            syncSnapshotFromBackend(showToast = false)
+            if (activeWebSocket == null && !sessionRevoked) {
+                connectWebSocket()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        disconnectWebSocket()
+        radioPlayer.release()
+    }
+
+    fun clearToast() {
+        _toast.value = null
+    }
+
+    fun updateNotificationSettings(updated: NotificationSettings) {
+        NotificationCenter.updateSettings(getApplication(), updated)
+    }
+
+    fun toggleNotificationKind(kind: NotificationKind, enabled: Boolean) {
+        NotificationCenter.toggleKind(getApplication(), kind, enabled)
+    }
+
+    fun muteNotificationsForMinutes(minutes: Int?) {
+        val cur = _notificationSettings.value
+        val until = if (minutes == null) 0L else System.currentTimeMillis() + minutes * 60_000L
+        updateNotificationSettings(cur.copy(mutedUntilMs = until))
+        _toast.value = if (minutes == null) "Notifications unmuted" else "Notifications snoozed for ${minutes}m"
+    }
+
+    fun markAllNotificationsRead() {
+        NotificationCenter.markAllRead(getApplication())
+    }
+
+    fun clearNotificationInbox() {
+        NotificationCenter.clearInbox(getApplication())
+    }
+
+    fun onNotificationPermissionUpdated() {
+        BackgroundSyncController.sync(getApplication(), allowStartService = true)
+    }
+
+    fun sendTestNotification() {
+        dispatchRoomAlert(
+            kind = NotificationKind.STATUS_CHANGES,
+            title = "Big Dick Radio Test Alert",
+            body = "Notifications and background protection are active!",
+            dedupKey = "test:${System.currentTimeMillis()}",
+            isOwnAction = false,
+            bypassCooldownForTest = true,
+        )
+    }
+
+    private fun dispatchRoomAlert(
+        kind: NotificationKind,
+        title: String,
+        body: String,
+        dedupKey: String,
+        isOwnAction: Boolean,
+        bypassCooldownForTest: Boolean = false,
+    ) {
+        val posted = NotificationCenter.dispatchAlert(
+            context = getApplication(),
+            kind = kind,
+            title = title,
+            body = body,
+            dedupKey = dedupKey,
+            isOwnAction = isOwnAction,
+            bypassCooldownForTest = bypassCooldownForTest,
+        )
+        if (bypassCooldownForTest && !posted) {
+            _toast.value = "Logged in Inbox — allow Android notifications to see pop-ups"
+        }
+    }
+
+    fun openAuthPrompt() {
+        _showAuthPrompt.value = true
+    }
+
+    fun refreshNow() {
+        when {
+            _authUser.value == null -> _showAuthPrompt.value = true
+            !CloudSqlApiClient.isConfigured -> {
+                _backendStatus.value = BackendStatus(
+                    BackendConnectionState.NOT_CONFIGURED,
+                    "Set BACKEND_API_URL in AI Studio Secrets",
+                    userEmail = _authUser.value?.email,
+                    userName = _authUser.value?.displayName,
+                )
+                _toast.value = "Add BACKEND_API_URL in AI Studio Secrets"
+            }
+            else -> {
+                viewModelScope.launch {
+                    discoverBackendSpec()
+                    syncSnapshotFromBackend(showToast = true)
+                    if (activeWebSocket == null) connectWebSocket()
+                }
+            }
+        }
+    }
+
+    private suspend fun discoverBackendSpec() {
+        CloudSqlApiClient.fetchApiSpec().onSuccess { spec ->
+            _backendStatus.update {
+                it.copy(
+                    specSummary = spec.toSummary(),
+                    serverVersion = spec.version,
+                    maxPhotoBytes = spec.maxPhotoBytes,
+                    wsPath = spec.wsPath,
+                )
+            }
+        }
+    }
+
+    private fun requireVerifiedUser(): RoomUser? {
+        if (_authUser.value == null) {
+            _showAuthPrompt.value = true
+            _toast.value = "Please sign in with Google first."
+            return null
+        }
+        val verifiedId = _activeUserIdVerified.value
+        val user = verifiedId?.let { id -> RoomUser.entries.find { it.id == id } }
+        if (user == null) {
+            _toast.value = if (CloudSqlApiClient.isConfigured) {
+                "Syncing your profile — please wait a moment."
+            } else {
+                "Your profile could not be matched to a room member."
+            }
+            return null
+        }
+        return user
+    }
+
+    private fun requireOwnership(targetUser: RoomUser, actionLabel: String): Boolean {
+        val me = requireVerifiedUser() ?: return false
+        if (me != targetUser) {
+            _toast.value = "You can only update your own $actionLabel."
+            return false
+        }
+        return true
+    }
+
+    private fun hasAuthorizedSession(): Boolean =
+        !sessionRevoked && _authUser.value != null && CloudSqlApiClient.isConfigured
+
+    private fun revokeSessionAndNotify() {
+        if (sessionRevoked) return
+        sessionRevoked = true
+        disconnectWebSocket()
+        radioPlayer.stop()
+        lastRestSyncOk = false
+        wsGot404 = false
+        remoteUserId = null
+        _activeUserIdVerified.value = null
+        _authUser.value = null
+        _showAuthPrompt.value = false
+        NotificationCenter.resetSession(getApplication(), clearInbox = true)
+        BackgroundSyncController.stopAll(getApplication())
+        cleanupScope.launch {
+            withContextNonCancellable {
+                repository.clearAllLocalData()
+            }
+        }
+        onAccessRevoked()
+    }
+
+    private suspend fun withContextNonCancellable(block: suspend () -> Unit) {
+        kotlinx.coroutines.withContext(NonCancellable) { block() }
+    }
+
+    fun onGoogleAuthSuccess(user: AuthenticatedUser) {
+        if (user.uid != authorizedUser.uid) {
+            revokeSessionAndNotify()
+            return
+        }
+        if (activeWebSocket == null && hasAuthorizedSession()) {
+            viewModelScope.launch {
+                syncSnapshotFromBackend(showToast = false)
+                if (!sessionRevoked) connectWebSocket()
+            }
+        }
+    }
+
+    fun onGoogleAuthError(message: String) {
+        _backendStatus.update {
+            it.copy(
+                state = BackendConnectionState.ERROR,
+                message = message,
+            )
+        }
+        _toast.value = message
+    }
+
+    fun onSignedOut() {
+        revokeSessionAndNotify()
+    }
+
+    private fun connectWebSocket() {
+        val user = _authUser.value ?: return
+        if (!CloudSqlApiClient.isConfigured) return
+        reconnectJob?.cancel()
+        disconnectWebSocket(resetBackoff = false)
+        viewModelScope.launch {
+            val token = getFreshFirebaseIdToken(forceRefresh = reconnectAttempt > 0)
+            if (token == null) {
+                _backendStatus.value = BackendStatus(
+                    BackendConnectionState.ERROR,
+                    "Unable to fetch Firebase ID token",
+                    userEmail = user.email,
+                    userName = user.displayName,
+                )
+                return@launch
+            }
+            _backendStatus.update {
+                it.copy(
+                    state = BackendConnectionState.CONNECTING,
+                    message = "Connecting WebSocket…",
+                    userEmail = user.email,
+                    userName = user.displayName,
+                    wsConnected = false,
+                )
+            }
+            activeWebSocket = CloudSqlApiClient.openWebSocket(
+                token = token,
+                onOpen = {
+                    // Auth frame is sent immediately inside CloudSqlApiClient.onOpen;
+                    // wait for `{ "type": "ready" }` before marking wsConnected = true.
+                    _backendStatus.update {
+                        it.copy(
+                            state = BackendConnectionState.CONNECTING,
+                            message = "Authenticating WebSocket…",
+                            userEmail = user.email,
+                            userName = user.displayName,
+                        )
+                    }
+                },
+                onMessage = { raw ->
+                    handleWebSocketFrame(raw, user)
+                },
+                onFailure = { reason, httpCode ->
+                    activeWebSocket = null
+                    val is404 = httpCode == 404 || reason.contains("404")
+                    val pathShown = CloudSqlApiClient.cachedSpec?.wsPath ?: "/ws"
+                    wsGot404 = is404
+                    startRestFallbackPolling()
+                    _backendStatus.update {
+                        val fallbackMsg = if (is404) {
+                            if (lastRestSyncOk) "Live REST sync · WS $pathShown 404"
+                            else "WS $pathShown returned 404 — retrying REST…"
+                        } else {
+                            if (lastRestSyncOk) "Live REST sync · reconnecting WS"
+                            else "Reconnecting ($reason)"
+                        }
+                        it.copy(
+                            state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.ERROR,
+                            message = fallbackMsg,
+                            wsConnected = false,
+                            wsPath = pathShown,
+                            wsNote = if (is404) {
+                                "WebSocket $pathShown returned HTTP 404 (not forwarded or missing on server) — syncing via REST every 5s."
+                            } else {
+                                reason
+                            },
+                        )
+                    }
+                    scheduleWebSocketReconnect(slowBackoff = is404)
+                },
+                onClosed = {
+                    activeWebSocket = null
+                    if (_authUser.value != null) {
+                        startRestFallbackPolling()
+                        _backendStatus.update {
+                            it.copy(
+                                state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.CONNECTING,
+                                message = if (lastRestSyncOk) "Live REST sync · reconnecting WS" else "WebSocket closed — reconnecting…",
+                                wsConnected = false,
+                            )
+                        }
+                        scheduleWebSocketReconnect()
+                    }
+                },
+            )
+        }
+    }
+
+    private fun startRestFallbackPolling() {
+        if (restPollJob?.isActive == true || _authUser.value == null || !CloudSqlApiClient.isConfigured) return
+        restPollJob = viewModelScope.launch {
+            while (_authUser.value != null && activeWebSocket == null && CloudSqlApiClient.isConfigured) {
+                delay(5000L)
+                if (_authUser.value != null && !_backendStatus.value.wsConnected) {
+                    syncSnapshotFromBackend(showToast = false)
+                }
+            }
+        }
+    }
+
+    private fun stopRestFallbackPolling() {
+        restPollJob?.cancel()
+        restPollJob = null
+    }
+
+    private fun scheduleWebSocketReconnect(slowBackoff: Boolean = false) {
+        if (_authUser.value == null || !CloudSqlApiClient.isConfigured) return
+        reconnectJob?.cancel()
+        val delaySec = if (slowBackoff) 60L else minOf(30L, 1L shl reconnectAttempt.coerceAtMost(5))
+        if (!slowBackoff) reconnectAttempt++
+        reconnectJob = viewModelScope.launch {
+            delay(delaySec * 1000L)
+            if (_authUser.value != null && activeWebSocket == null) {
+                connectWebSocket()
+            }
+        }
+    }
+
+    private fun disconnectWebSocket(resetBackoff: Boolean = true) {
+        if (resetBackoff) {
+            reconnectJob?.cancel()
+            reconnectJob = null
+            stopRestFallbackPolling()
+            invalidateSyncJob?.cancel()
+            invalidateSyncJob = null
+            reconnectAttempt = 0
+            wsGot404 = false
+        }
+        activeWebSocket?.close(1000, "client_disconnect")
+        activeWebSocket = null
+    }
+
+    private fun scheduleInvalidatedSync() {
+        invalidateSyncJob?.cancel()
+        invalidateSyncJob = viewModelScope.launch {
+            delay(150L)
+            syncSnapshotFromBackend(showToast = false)
+        }
+    }
+
+    private fun spawnBurstParticles(emoji: String, count: Int = 5) {
+        val now = System.currentTimeMillis()
+        val burst = List(count) { idx ->
+            ReactionParticle(
+                id = now + idx + Random.nextLong(1, 9999),
+                emoji = emoji,
+                xFraction = 0.14f + Random.nextFloat() * 0.72f,
+                createdAt = now,
+            )
+        }
+        _particles.update { (it + burst).takeLast(30) }
+    }
+
+    private fun handleWebSocketFrame(raw: String, user: AuthenticatedUser) {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            if (!hasAuthorizedSession()) return@launch
+            val json = runCatching { JSONObject(raw) }.getOrNull() ?: return@launch
+            when (json.optString("type")) {
+                "error", "unauthorized", "forbidden" -> {
+                    val code = json.optInt("code", json.optInt("status", 0))
+                    val type = json.optString("type")
+                    if (type == "unauthorized" || type == "forbidden" || code == 401 || code == 403) {
+                        revokeSessionAndNotify()
+                        return@launch
+                    }
+                }
+                "ready" -> {
+                    reconnectAttempt = 0
+                    wsGot404 = false
+                    stopRestFallbackPolling()
+                    _backendStatus.update {
+                        it.copy(
+                            state = BackendConnectionState.CONNECTED,
+                            message = "Live WebSocket · ${user.displayName}",
+                            userEmail = user.email,
+                            userName = user.displayName,
+                            wsConnected = true,
+                            wsNote = null,
+                        )
+                    }
+                    CloudSqlApiClient.sendHeartbeat()
+                    syncSnapshotFromBackend(showToast = false)
+                }
+                "pong", "ack", "auth_ok" -> Unit
+                "room:invalidate",
+                "queue:play",
+                "queue:next",
+                "queue:update",
+                "now_playing",
+                "video:sync",
+                "player:sync",
+                -> {
+                    if (json.has("queue") || json.has("now_playing") || json.has("nowPlaying")) {
+                        applyRemoteSnapshotAndAlerts(CloudSqlApiClient.parseSnapshot(json), user)
+                    } else {
+                        scheduleInvalidatedSync()
+                    }
+                }
+                "reaction:burst" -> {
+                    val emoji = json.optString("emoji").ifBlank { "😂" }
+                    spawnBurstParticles(emoji)
+                }
+                "cheers:burst" -> {
+                    val cheer = json.optJSONObject("cheer")
+                    val senderUuid = cheer?.optString("user_id").orEmpty()
+                    val senderName = syncedMaps.profileIdToUser[senderUuid]?.displayName ?: "The room"
+                    val state = uiState.value.roomState
+                    val total = state.rafaelDrinks + state.texasDrinks
+                    _beerCheer.value = BeerCheerEvent(senderName, total, System.currentTimeMillis())
+                }
+                "big_dick" -> {
+                    val payload = json.optJSONObject("payload")
+                    val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
+                    val note = payload?.optString("note").orEmpty()
+                    val body = if (note.isNotBlank()) "$who: $note" else "$who triggered a soundboard clip"
+                    dispatchRoomAlert(
+                        kind = NotificationKind.SOUNDBOARD_ALERTS,
+                        title = "Soundboard alert",
+                        body = body,
+                        dedupKey = "soundboard:${payload?.optString("id") ?: System.currentTimeMillis() / 3000L}",
+                        isOwnAction = payload?.optString("userId") == remoteUserId,
+                    )
+                }
+                "room:broadcast" -> {
+                    val channel = json.optString("channel")
+                    val event = json.optString("event")
+                    val payload = json.optJSONObject("payload")
+                    when (channel) {
+                        "christmas" -> {
+                            val enabled = payload?.optBoolean("enabled", event == "on") ?: (event == "on")
+                            repository.updateRoomState { it.copy(christmasMode = enabled) }
+                        }
+                        "ffxiv" -> {
+                            val enabled = payload?.optBoolean("enabled", event == "on") ?: (event == "on")
+                            repository.updateRoomState { it.copy(ffxivMode = enabled) }
+                        }
+                        "im_pissed" -> {
+                            val who = payload?.optString("displayName").orEmpty().ifBlank { "Room member" }
+                            _toast.value = "😡 $who is pissed!"
+                        }
+                        "big_dick" -> {
+                            val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
+                            dispatchRoomAlert(
+                                kind = NotificationKind.SOUNDBOARD_ALERTS,
+                                title = "Soundboard alert",
+                                body = "$who triggered $event",
+                                dedupKey = "soundboard:${payload?.optString("id") ?: System.currentTimeMillis() / 3000L}",
+                                isOwnAction = payload?.optString("userId") == remoteUserId,
+                            )
+                        }
+                        "notifications" -> {
+                            val title = payload?.optString("title").orEmpty().ifBlank { "Room update" }
+                            val body = payload?.optString("body").orEmpty().ifBlank { event }
+                            dispatchRoomAlert(
+                                kind = NotificationKind.STATUS_CHANGES,
+                                title = title,
+                                body = body,
+                                dedupKey = "broadcast:$channel:$event:${System.currentTimeMillis() / 4000L}",
+                                isOwnAction = payload?.optString("userId") == remoteUserId,
+                            )
+                        }
+                        "video_sync", "video", "player", "playback", "queue" -> {
+                            val senderId = payload?.optString("userId")?.takeIf { it.isNotBlank() }
+                            if (senderId == null || senderId != remoteUserId) {
+                                if (event in setOf("play", "switch", "next", "resync", "seek", "sync")) {
+                                    userPausedPlaybackKey = null
+                                    _isVideoPlaying.value = true
+                                }
+                                scheduleInvalidatedSync()
+                            }
+                        }
+                    }
+                }
+                "snapshot" -> {
+                    val snapshotObj = json.optJSONObject("data") ?: json.optJSONObject("payload") ?: json
+                    applyRemoteSnapshotAndAlerts(CloudSqlApiClient.parseSnapshot(snapshotObj), user)
+                }
+                else -> {
+                    if (
+                        json.has("queue") ||
+                        json.has("queue_items") ||
+                        json.has("queueItems") ||
+                        json.has("now_playing") ||
+                        json.has("nowPlaying") ||
+                        json.has("party_state") ||
+                        json.has("party")
+                    ) {
+                        applyRemoteSnapshotAndAlerts(CloudSqlApiClient.parseSnapshot(json), user)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun reconcileRemoteVideoSync(sync: RemotePlaybackSync?) {
+        if (sync == null || (sync.remoteQueueId == null && sync.url == null)) {
+            _videoSync.update { cur ->
+                if (!cur.isRemotelyActive) cur else cur.copy(isRemotelyActive = false)
+            }
+            return
+        }
+        val prevSync = _videoSync.value
+        val sameRemoteVideo = sync.remoteQueueId != null &&
+            sync.remoteQueueId == prevSync.remoteQueueId &&
+            (sync.url == null || sync.url == prevSync.url || prevSync.playbackKey.contains("|${sync.url}|"))
+        val closeStartTimestamp = prevSync.startedAtMs != null &&
+            sync.startedAtMs != null &&
+            kotlin.math.abs(sync.startedAtMs - prevSync.startedAtMs) < 10_000L
+
+        val key = if (sameRemoteVideo && closeStartTimestamp && prevSync.playbackKey.isNotBlank()) {
+            prevSync.playbackKey
+        } else {
+            buildString {
+                append(sync.remoteQueueId.orEmpty())
+                append('|')
+                append(sync.url.orEmpty())
+                append('|')
+                append(sync.startedAtMs ?: 0L)
+            }
+        }
+        val prevKey = lastRemotePlaybackKey
+        val switchedOrRestarted = key != prevKey
+        lastRemotePlaybackKey = key
+
+        val positionUpdated = sync.explicitPositionSec != null &&
+            sync.explicitPositionSec != prevSync.explicitPositionSec
+        val nextRevision = if (switchedOrRestarted || positionUpdated) {
+            prevSync.syncRevision + 1L
+        } else {
+            prevSync.syncRevision
+        }
+
+        _videoSync.value = VideoPlaybackSync(
+            playbackKey = key,
+            remoteQueueId = sync.remoteQueueId,
+            url = sync.url ?: prevSync.url,
+            startedAtMs = sync.startedAtMs ?: prevSync.startedAtMs,
+            explicitPositionSec = sync.explicitPositionSec,
+            isRemotelyActive = true,
+            syncRevision = nextRevision,
+        )
+
+        if (switchedOrRestarted) {
+            userPausedPlaybackKey = null
+            lastAutoAdvancedRemoteId = null
+            _isVideoPlaying.value = !sync.isPaused
+        } else if (userPausedPlaybackKey != key && !sync.isPaused) {
+            _isVideoPlaying.value = true
+        }
+    }
+
+    private suspend fun applyRemoteSnapshotAndAlerts(
+        snapshot: com.example.data.RemoteRoomSnapshot,
+        user: AuthenticatedUser,
+    ): Boolean {
+        if (!hasAuthorizedSession()) return false
+        if (!CloudSqlApiClient.isAuthorizedMe(snapshot.me, user.uid)) {
+            revokeSessionAndNotify()
+            return false
+        }
+        val effectiveUserId = snapshot.me!!.userId
+        remoteUserId = effectiveUserId
+        NotificationCenter.saveRemoteUserId(getApplication(), effectiveUserId)
+        syncedMaps = repository.applyRemoteSnapshot(snapshot, effectiveUserId)
+        _activeUserIdVerified.value = syncedMaps.myRoomUser?.id
+        reconcileRemoteVideoSync(syncedMaps.playbackSync)
+        NotificationCenter.processSnapshotForAlerts(getApplication(), snapshot, user.uid)
+        lastRestSyncOk = true
+        _backendStatus.update {
+            val modeText = when {
+                it.wsConnected -> "Live WebSocket · ${user.displayName}"
+                wsGot404 -> "Live REST sync · ${user.displayName}"
+                else -> "Synced · ${user.displayName}"
+            }
+            it.copy(
+                state = BackendConnectionState.CONNECTED,
+                message = modeText,
+                userEmail = user.email,
+                userName = user.displayName,
+                lastSyncedAtMs = System.currentTimeMillis(),
+            )
+        }
+        return true
+    }
+
+    private suspend fun syncSnapshotFromBackend(showToast: Boolean): Boolean {
+        val user = _authUser.value ?: return false
+        if (!hasAuthorizedSession()) return false
+        return CloudSqlApiClient.pullRoomSnapshot().fold(
+            onSuccess = { snapshot ->
+                val ok = applyRemoteSnapshotAndAlerts(snapshot, user)
+                if (ok && showToast) _toast.value = "Synced with Cloud SQL backend!"
+                ok
+            },
+            onFailure = { err ->
+                if (err is HttpAuthException) {
+                    revokeSessionAndNotify()
+                    return@fold false
+                }
+                lastRestSyncOk = false
+                _backendStatus.update {
+                    it.copy(
+                        state = BackendConnectionState.ERROR,
+                        message = err.message ?: "Sync failed",
+                        userEmail = user.email,
+                        userName = user.displayName,
+                    )
+                }
+                if (showToast) _toast.value = "Sync failed: ${err.message ?: "check connection"}"
+                false
+            },
+        )
+    }
+
+    private fun pushIfSignedIn(action: suspend () -> Result<Unit>) {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            action().onSuccess {
+                if (activeWebSocket == null && hasAuthorizedSession()) {
+                    syncSnapshotFromBackend(showToast = false)
+                }
+            }.onFailure { err ->
+                if (err is HttpAuthException) {
+                    revokeSessionAndNotify()
+                } else {
+                    _toast.value = "Sync error: ${err.message ?: "failed"}"
+                }
+            }
+        }
+    }
+
+    fun togglePartyMode() {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            val nextOn = !uiState.value.roomState.partyMode
+            repository.updateRoomState { it.copy(partyMode = nextOn) }
+            pushIfSignedIn { CloudSqlApiClient.setPartyMode(nextOn) }
+        }
+    }
+
+    fun toggleChristmasMode() {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            val nextOn = !uiState.value.roomState.christmasMode
+            repository.updateRoomState { it.copy(christmasMode = nextOn) }
+            CloudSqlApiClient.sendWsBroadcast(
+                activeWebSocket,
+                channel = "christmas",
+                event = if (nextOn) "on" else "off",
+                payload = JSONObject().put("enabled", nextOn),
+            )
+        }
+    }
+
+    fun toggleFfxivMode() {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            val nextOn = !uiState.value.roomState.ffxivMode
+            repository.updateRoomState { it.copy(ffxivMode = nextOn) }
+            CloudSqlApiClient.sendWsBroadcast(
+                activeWebSocket,
+                channel = "ffxiv",
+                event = if (nextOn) "on" else "off",
+                payload = JSONObject().put("enabled", nextOn),
+            )
+        }
+    }
+
+    fun setQueueSort(mode: QueueSortMode) {
+        _queueSort.value = mode
+    }
+
+    fun toggleVideoPlayback() {
+        if (!hasAuthorizedSession()) return
+        val nextPlaying = !_isVideoPlaying.value
+        _isVideoPlaying.value = nextPlaying
+        if (!nextPlaying) {
+            userPausedPlaybackKey = _videoSync.value.playbackKey.ifBlank { "local_pause" }
+        } else {
+            userPausedPlaybackKey = null
+            val current = uiState.value.currentQueueItem
+            val currentRemoteId = current?.let { syncedMaps.queueLocalToRemote[it.id] }
+            if (current != null && currentRemoteId != null && syncedMaps.playbackSync?.remoteQueueId != currentRemoteId) {
+                playQueueItem(current)
+            } else {
+                _videoSync.update { it.copy(syncRevision = it.syncRevision + 1L) }
+            }
+        }
+    }
+
+    fun resyncVideoPlayback() {
+        if (!hasAuthorizedSession()) return
+        userPausedPlaybackKey = null
+        _isVideoPlaying.value = true
+        _videoSync.update { it.copy(syncRevision = it.syncRevision + 1L) }
+        viewModelScope.launch {
+            syncSnapshotFromBackend(showToast = false)
+        }
+    }
+
+    fun onStageVideoEnded() {
+        if (!hasAuthorizedSession()) return
+        val state = uiState.value
+        val current = state.currentQueueItem ?: return
+        val currentRemoteId = syncedMaps.queueLocalToRemote[current.id]
+        if (state.sortedQueue.size <= 1) return
+        if (currentRemoteId != null && currentRemoteId == lastAutoAdvancedRemoteId) return
+        lastAutoAdvancedRemoteId = currentRemoteId
+        playNextInQueue()
+    }
+
+    fun playQueueItem(item: QueueItemEntity) {
+        if (!hasAuthorizedSession()) return
+        userPausedPlaybackKey = null
+        lastAutoAdvancedRemoteId = null
+        val remoteId = syncedMaps.queueLocalToRemote[item.id]
+        val now = System.currentTimeMillis()
+        val optimisticKey = "${remoteId.orEmpty()}|${item.url}|$now"
+        lastRemotePlaybackKey = optimisticKey
+        _videoSync.update { cur ->
+            VideoPlaybackSync(
+                playbackKey = optimisticKey,
+                remoteQueueId = remoteId,
+                url = item.url,
+                startedAtMs = now,
+                explicitPositionSec = 0L,
+                isRemotelyActive = true,
+                syncRevision = cur.syncRevision + 1L,
+            )
+        }
+        viewModelScope.launch {
+            repository.markQueuePlaying(item)
+            _isVideoPlaying.value = true
+            remoteId?.let { rid ->
+                pushIfSignedIn { CloudSqlApiClient.playQueueItem(rid) }
+                CloudSqlApiClient.sendWsBroadcast(
+                    activeWebSocket,
+                    channel = "video_sync",
+                    event = "play",
+                    payload = JSONObject()
+                        .put("queueItemId", rid)
+                        .put("url", item.url)
+                        .put("userId", remoteUserId.orEmpty()),
+                )
+            }
+        }
+    }
+
+    fun playNextInQueue() {
+        if (!hasAuthorizedSession()) return
+        val state = uiState.value
+        val sorted = state.sortedQueue
+        if (sorted.isEmpty()) return
+        val current = state.currentQueueItem
+        val currentRemoteId = current?.let { syncedMaps.queueLocalToRemote[it.id] }
+        val currentIdx = sorted.indexOfFirst { it.id == current?.id }
+        val next = sorted[(currentIdx + 1) % sorted.size]
+        val nextRemoteId = syncedMaps.queueLocalToRemote[next.id]
+        userPausedPlaybackKey = null
+        val now = System.currentTimeMillis()
+        val optimisticKey = "${nextRemoteId.orEmpty()}|${next.url}|$now"
+        lastRemotePlaybackKey = optimisticKey
+        _videoSync.update { cur ->
+            VideoPlaybackSync(
+                playbackKey = optimisticKey,
+                remoteQueueId = nextRemoteId,
+                url = next.url,
+                startedAtMs = now,
+                explicitPositionSec = 0L,
+                isRemotelyActive = true,
+                syncRevision = cur.syncRevision + 1L,
+            )
+        }
+        viewModelScope.launch {
+            repository.markQueuePlaying(next)
+            _isVideoPlaying.value = true
+            if (currentRemoteId != null) {
+                pushIfSignedIn { CloudSqlApiClient.playNextQueueItem(currentRemoteId) }
+            } else {
+                nextRemoteId?.let { remoteId ->
+                    pushIfSignedIn { CloudSqlApiClient.playQueueItem(remoteId) }
+                }
+            }
+            CloudSqlApiClient.sendWsBroadcast(
+                activeWebSocket,
+                channel = "video_sync",
+                event = "next",
+                payload = JSONObject()
+                    .put("queueItemId", nextRemoteId.orEmpty())
+                    .put("url", next.url)
+                    .put("userId", remoteUserId.orEmpty()),
+            )
+        }
+    }
+
+    fun addQueueItem(title: String, url: String) {
+        val me = requireVerifiedUser() ?: return
+        if (title.isBlank() && url.isBlank()) return
+        val cleanTitle = title.ifBlank { url }
+        val cleanUrl = url.ifBlank { "https://www.youtube.com/results?search_query=${title.replace(" ", "+")}" }
+        viewModelScope.launch {
+            repository.addQueueItem(cleanTitle, cleanUrl, me.id)
+            _toast.value = "Added to queue"
+            pushIfSignedIn { CloudSqlApiClient.addQueueItem(cleanTitle, cleanUrl) }
+        }
+    }
+
+    fun voteQueueItem(item: QueueItemEntity, pressed: Int) {
+        requireVerifiedUser() ?: return
+        val newVote = if (item.myVote == pressed) 0 else pressed
+        viewModelScope.launch {
+            repository.voteQueueItem(item, pressed)
+            val uid = remoteUserId ?: return@launch
+            syncedMaps.queueLocalToRemote[item.id]?.let { remoteId ->
+                pushIfSignedIn { CloudSqlApiClient.voteQueueItem(remoteId, uid, newVote) }
+            }
+        }
+    }
+
+    fun deleteQueueItem(item: QueueItemEntity) {
+        val me = requireVerifiedUser() ?: return
+        if (item.addedBy != me.id) {
+            _toast.value = "You can only remove videos you added."
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteQueueItem(item.id)
+            val uid = remoteUserId
+            syncedMaps.queueLocalToRemote[item.id]?.let { remoteId ->
+                if (!uid.isNullOrBlank()) {
+                    pushIfSignedIn { CloudSqlApiClient.removeQueueItem(remoteId, uid) }
+                }
+            }
+        }
+    }
+
+    fun reactToCurrent(kind: String, emoji: String) {
+        requireVerifiedUser() ?: return
+        val item = uiState.value.currentQueueItem
+        spawnBurstParticles(emoji)
+        if (item != null) {
+            viewModelScope.launch {
+                repository.reactToQueueItem(item, kind)
+                syncedMaps.queueLocalToRemote[item.id]?.let { remoteId ->
+                    pushIfSignedIn { CloudSqlApiClient.sendReaction(remoteId, emoji) }
+                }
+            }
+        }
+    }
+
+    // Radio controls
+    fun playStation(station: RadioStation) {
+        if (!hasAuthorizedSession()) return
+        _onAirSeconds.value = 0L
+        radioPlayer.play(station)
+        viewModelScope.launch {
+            repository.updateRoomState { state ->
+                val updatedRecent = (listOf(station.id) + state.recentStationIdsCsv.split(",").filter { it.isNotBlank() && it != station.id }).take(12)
+                state.copy(recentStationIdsCsv = updatedRecent.joinToString(","))
+            }
+            pushIfSignedIn { CloudSqlApiClient.setSharedRadioStation(station.id) }
+        }
+    }
+
+    fun toggleRadioPlayPause() {
+        if (!hasAuthorizedSession()) return
+        radioPlayer.togglePlayPause()
+    }
+    fun stopRadio() {
+        _onAirSeconds.value = 0L
+        radioPlayer.stop()
+    }
+    fun toggleRadioMute() {
+        if (!hasAuthorizedSession()) return
+        radioPlayer.toggleMute()
+    }
+    fun setRadioVolume(volume: Float) {
+        if (!hasAuthorizedSession()) return
+        radioPlayer.setVolume(volume)
+    }
+
+    fun skipStation(direction: Int) {
+        if (!hasAuthorizedSession()) return
+        val stations = uiState.value.allStations
+        if (stations.isEmpty()) return
+        val currentId = uiState.value.radioState.station?.id
+        val idx = stations.indexOfFirst { it.id == currentId }
+        val target = if (idx < 0) stations.first() else stations[(idx + direction + stations.size) % stations.size]
+        playStation(target)
+    }
+
+    fun shuffleStation(mood: RadioMood? = null) {
+        if (!hasAuthorizedSession()) return
+        val pool = uiState.value.allStations.filter { mood == null || it.moods.contains(mood) }
+        if (pool.isEmpty()) return
+        val currentId = uiState.value.radioState.station?.id
+        val filtered = pool.filter { it.id != currentId }.ifEmpty { pool }
+        playStation(filtered.random())
+    }
+
+    fun toggleFavoriteStation(stationId: String) {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            repository.updateRoomState { state ->
+                val set = state.favoriteStationIdsCsv.split(",").filter { it.isNotBlank() }.toMutableSet()
+                if (!set.add(stationId)) set.remove(stationId)
+                state.copy(favoriteStationIdsCsv = set.joinToString(","))
+            }
+        }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        if (!hasAuthorizedSession()) return
+        _sleepRemaining.value = minutes?.let { it * 60L }
+        _toast.value = if (minutes == null) "Sleep timer cleared" else "Sleep timer set for ${minutes}m"
+    }
+
+    fun addCustomStation(name: String, url: String, category: RadioCategory) {
+        val me = requireVerifiedUser() ?: return
+        if (name.isBlank() || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+            _toast.value = "Enter a valid name and stream URL"
+            return
+        }
+        viewModelScope.launch {
+            repository.addCustomStation(name, url, category.id, me.id)
+            _toast.value = "Added custom station: $name"
+            pushIfSignedIn { CloudSqlApiClient.addCustomStation(name, url, category.id) }
+        }
+    }
+
+    fun deleteCustomStation(station: RadioStation) {
+        val me = requireVerifiedUser() ?: return
+        val dbId = station.id.removePrefix("custom-").toLongOrNull() ?: return
+        val entity = uiState.value.customStations.find { it.id == dbId } ?: return
+        if (entity.addedBy != me.id) {
+            _toast.value = "You can only delete custom stations you added."
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteCustomStation(dbId)
+        }
+    }
+
+    // Chat & Recommendations
+    fun sendChatMessage(body: String) {
+        val me = requireVerifiedUser() ?: return
+        if (body.isBlank()) return
+        viewModelScope.launch {
+            repository.sendChat(me.id, body)
+            pushIfSignedIn { CloudSqlApiClient.sendChatMessage(body) }
+        }
+    }
+
+    fun addRecommendation(text: String) {
+        val me = requireVerifiedUser() ?: return
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            repository.addRecommendation(text, me.id)
+            pushIfSignedIn { CloudSqlApiClient.addRecommendation(text) }
+        }
+    }
+
+    fun toggleRecommendation(item: RecommendationEntity) {
+        val me = requireVerifiedUser() ?: return
+        if (item.addedBy != me.id) {
+            _toast.value = "You can only update your own recommendations."
+            return
+        }
+        val nextDone = !item.isDone
+        viewModelScope.launch {
+            repository.toggleRecommendation(item)
+            val uid = remoteUserId
+            syncedMaps.recLocalToRemote[item.id]?.let { remoteId ->
+                if (!uid.isNullOrBlank()) {
+                    pushIfSignedIn { CloudSqlApiClient.toggleRecommendation(remoteId, nextDone, uid) }
+                }
+            }
+        }
+    }
+
+    fun deleteRecommendation(item: RecommendationEntity) {
+        val me = requireVerifiedUser() ?: return
+        if (item.addedBy != me.id) {
+            _toast.value = "You can only delete your own recommendations."
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteRecommendation(item.id)
+        }
+    }
+
+    // Lounge: Status, Drinks, Water, Meals, Sleep
+    fun startActivity(activityId: String) {
+        val me = requireVerifiedUser() ?: return
+        viewModelScope.launch {
+            repository.startActivity(me.id, activityId)
+            pushIfSignedIn { CloudSqlApiClient.startActivity(activityId) }
+        }
+    }
+
+    fun stopActivity() {
+        val me = requireVerifiedUser() ?: return
+        viewModelScope.launch {
+            repository.stopActivity(me.id)
+            pushIfSignedIn { CloudSqlApiClient.stopActivity() }
+        }
+    }
+
+    fun adjustDrinks(user: RoomUser, delta: Int) {
+        if (!requireOwnership(user, "drink count")) return
+        val displayName = uiState.value.displayNameOf(user)
+        viewModelScope.launch {
+            var newTotal = 0
+            repository.updateRoomState { state ->
+                val updated = if (user == RoomUser.RAFAEL) {
+                    val v = (state.rafaelDrinks + delta).coerceAtLeast(0)
+                    newTotal = v + state.texasDrinks
+                    state.copy(rafaelDrinks = v)
+                } else {
+                    val v = (state.texasDrinks + delta).coerceAtLeast(0)
+                    newTotal = state.rafaelDrinks + v
+                    state.copy(texasDrinks = v)
+                }
+                updated
+            }
+            if (delta > 0) {
+                _beerCheer.value = BeerCheerEvent(displayName, newTotal, System.currentTimeMillis())
+                pushIfSignedIn { CloudSqlApiClient.adjustDrinks(delta) }
+                pushIfSignedIn { CloudSqlApiClient.triggerCheers() }
+            } else {
+                pushIfSignedIn { CloudSqlApiClient.adjustDrinks(delta) }
+            }
+        }
+    }
+
+    fun dismissBeerCheer() {
+        _beerCheer.value = null
+    }
+
+    fun adjustWater(user: RoomUser, delta: Int) {
+        if (!requireOwnership(user, "water count")) return
+        viewModelScope.launch {
+            var nextVal = 0
+            repository.updateRoomState { state ->
+                if (user == RoomUser.RAFAEL) {
+                    nextVal = (state.rafaelWater + delta).coerceIn(0, 20)
+                    state.copy(rafaelWater = nextVal)
+                } else {
+                    nextVal = (state.texasWater + delta).coerceIn(0, 20)
+                    state.copy(texasWater = nextVal)
+                }
+            }
+            pushIfSignedIn {
+                CloudSqlApiClient.updateProfile(
+                    JSONObject()
+                        .put("water_glasses", nextVal)
+                        .put("water_on", CloudSqlApiClient.todayIsoDate()),
+                )
+            }
+        }
+    }
+
+    fun toggleMeal(user: RoomUser, isLunch: Boolean) {
+        if (!requireOwnership(user, "meals")) return
+        viewModelScope.launch {
+            var nextChecked = false
+            repository.updateRoomState { state ->
+                when {
+                    user == RoomUser.RAFAEL && isLunch -> {
+                        nextChecked = !state.rafaelLunch
+                        state.copy(rafaelLunch = nextChecked)
+                    }
+                    user == RoomUser.RAFAEL && !isLunch -> {
+                        nextChecked = !state.rafaelDinner
+                        state.copy(rafaelDinner = nextChecked)
+                    }
+                    isLunch -> {
+                        nextChecked = !state.texasLunch
+                        state.copy(texasLunch = nextChecked)
+                    }
+                    else -> {
+                        nextChecked = !state.texasDinner
+                        state.copy(texasDinner = nextChecked)
+                    }
+                }
+            }
+            pushIfSignedIn {
+                val field = if (isLunch) "ate_on" else "dinner_on"
+                val patch = JSONObject()
+                if (nextChecked) patch.put(field, CloudSqlApiClient.todayIsoDate())
+                else patch.put(field, JSONObject.NULL)
+                CloudSqlApiClient.updateProfile(patch)
+            }
+        }
+    }
+
+    fun updateSleepTimes(user: RoomUser, bed: String, wake: String) {
+        if (!requireOwnership(user, "sleep times")) return
+        val displayName = uiState.value.displayNameOf(user)
+        viewModelScope.launch {
+            repository.updateRoomState { state ->
+                if (user == RoomUser.RAFAEL) state.copy(rafaelBed = bed, rafaelWake = wake)
+                else state.copy(texasBed = bed, texasWake = wake)
+            }
+            _toast.value = "Saved sleep times for $displayName"
+            pushIfSignedIn {
+                CloudSqlApiClient.updateProfile(
+                    JSONObject()
+                        .put("bed_time", bed)
+                        .put("wake_time", wake)
+                        .put("sleep_on", CloudSqlApiClient.todayIsoDate()),
+                )
+            }
+        }
+    }
+
+    // Radio Rumble Arena
+    fun toggleLifeStatus(key: String) {
+        val me = requireVerifiedUser() ?: return
+        viewModelScope.launch {
+            repository.updateRoomState { state ->
+                val currentCsv = if (me == RoomUser.RAFAEL) state.rafaelStatusesCsv else state.texasStatusesCsv
+                val set = currentCsv.split(",").filter { it.isNotBlank() }.toMutableSet()
+                if (!set.add(key)) set.remove(key)
+                val updatedCsv = set.joinToString(",")
+                if (me == RoomUser.RAFAEL) state.copy(rafaelStatusesCsv = updatedCsv)
+                else state.copy(texasStatusesCsv = updatedCsv)
+            }
+        }
+    }
+
+    fun claimBailout() {
+        requireVerifiedUser() ?: return
+        viewModelScope.launch {
+            repository.updateRoomState { state ->
+                if (state.buzzBucks < 20) state.copy(buzzBucks = state.buzzBucks + StudioCatalog.BAILOUT_BUCKS)
+                else state
+            }
+            _toast.value = "+${StudioCatalog.BAILOUT_BUCKS} Buzz Bucks bailout claimed!"
+        }
+    }
+
+    fun computeFighterStats(user: RoomUser): RumbleStats {
+        val state = uiState.value
+        val genre = state.radioState.station?.genre ?: RadioGenre.LOFI
+        var str = 50
+        var spd = 50
+        var end = 50
+        var chaos = 50
+        var luck = 50
+
+        // Genre buff from active station
+        when (genre) {
+            RadioGenre.LOFI -> end += 8
+            RadioGenre.ROCK -> { str += 7; chaos += 6 }
+            RadioGenre.ELECTRONIC -> { spd += 8; luck += 3 }
+            RadioGenre.JAZZ -> { luck += 7; spd += 4 }
+            RadioGenre.POP -> { luck += 4; end += 3 }
+            RadioGenre.AMBIENT -> { chaos -= 6; end += 5 }
+            RadioGenre.NEWS_TALK -> { spd += 3; str += 3 }
+            RadioGenre.METAL -> { str += 11; end -= 5 }
+            RadioGenre.COMEDY -> chaos += 9
+            RadioGenre.SPORTS -> { spd += 6; end += 6 }
+        }
+
+        // Apply each fighter's own life statuses
+        state.statusesFor(user).forEach { key ->
+            val def = StudioCatalog.LIFE_STATUSES.find { it.key == key } ?: return@forEach
+            str += def.strMod; spd += def.spdMod; end += def.endMod; chaos += def.chaosMod; luck += def.luckMod
+        }
+
+        // Drink / water tiny flavor buff
+        val water = if (user == RoomUser.RAFAEL) state.roomState.rafaelWater else state.roomState.texasWater
+        val drinks = if (user == RoomUser.RAFAEL) state.roomState.rafaelDrinks else state.roomState.texasDrinks
+        end += (water / 2).coerceAtMost(5)
+        chaos += drinks.coerceAtMost(8)
+
+        return RumbleStats(str, spd, end, chaos, luck)
+    }
+
+    fun startRumbleMatch(pickedFighter: RoomUser, betAmount: Int) {
+        requireVerifiedUser() ?: return
+        if (_liveRumble.value.isFighting) return
+        val state = uiState.value
+        val validBet = betAmount.coerceIn(0, state.roomState.buzzBucks)
+        val stationName = state.radioState.station?.name ?: "Studio Idle Beat"
+        val rafaelStats = computeFighterStats(RoomUser.RAFAEL)
+        val texasStats = computeFighterStats(RoomUser.TEXAS)
+        val corner = if (pickedFighter == RoomUser.RAFAEL) "red" else "blue"
+
+        if (validBet > 0) {
+            pushIfSignedIn { CloudSqlApiClient.rumbleBet(corner, validBet) }
+        }
+        pushIfSignedIn { CloudSqlApiClient.rumbleTick(start = true) }
+
+        viewModelScope.launch {
+            var rHp = 100
+            var tHp = 100
+            val feed = mutableListOf("🎙️ Round 1 starts to $stationName!")
+            _liveRumble.value = LiveRumbleFeed(true, rHp, tHp, feed.toList(), null)
+
+            var round = 1
+            while (rHp > 0 && tHp > 0 && round <= 10) {
+                delay(550L)
+                val rPower = rafaelStats.strength + Random.nextInt(0, rafaelStats.chaos.coerceAtLeast(10))
+                val tPower = texasStats.strength + Random.nextInt(0, texasStats.chaos.coerceAtLeast(10))
+                if (rPower >= tPower) {
+                    val dmg = Random.nextInt(16, 30) + if (Random.nextInt(100) < rafaelStats.luck / 2) 8 else 0
+                    tHp = (tHp - dmg).coerceAtLeast(0)
+                    feed.add(0, "🎧 rafael967 drops a Studio Combo for -$dmg HP!")
+                } else {
+                    val dmg = Random.nextInt(16, 30) + if (Random.nextInt(100) < texasStats.luck / 2) 8 else 0
+                    rHp = (rHp - dmg).coerceAtLeast(0)
+                    feed.add(0, "🤠 texas fires back with a Crit Riff for -$dmg HP!")
+                }
+                _liveRumble.value = LiveRumbleFeed(true, rHp, tHp, feed.take(6), null)
+                round++
+            }
+
+            val winner = if (rHp >= tHp) RoomUser.RAFAEL else RoomUser.TEXAS
+            val loser = winner.other()
+            val wonBet = pickedFighter == winner
+            val payout = if (validBet == 0) 0 else if (wonBet) validBet else -validBet
+            val newBucks = (state.roomState.buzzBucks + payout).coerceAtLeast(0)
+            val summary = "${winner.emoji} ${winner.displayName} KO'd ${loser.displayName} (${if (winner == RoomUser.RAFAEL) "$rHp" else "$tHp"} HP left)"
+            feed.add(0, "🏆 $summary")
+            _liveRumble.value = LiveRumbleFeed(false, rHp, tHp, feed.take(6), winner.id)
+
+            repository.recordRumbleMatch(
+                RumbleMatchEntity(
+                    winner = winner.id,
+                    loser = loser.id,
+                    stationName = stationName,
+                    betAmount = validBet,
+                    pickedFighter = pickedFighter.id,
+                    payout = payout,
+                    summary = summary,
+                ),
+                newBucks = newBucks,
+            )
+            _toast.value = when {
+                validBet == 0 -> "${winner.displayName} wins!"
+                wonBet -> "Bet won! +$validBet Buzz Bucks"
+                else -> "Bet lost: -$validBet Buzz Bucks"
+            }
+            dispatchRoomAlert(
+                kind = NotificationKind.DUEL_AND_RUMBLE,
+                title = "Radio Rumble finished",
+                body = summary,
+                dedupKey = "rumble:${System.currentTimeMillis() / 10000L}:${winner.id}",
+                isOwnAction = false,
+            )
+        }
+    }
+
+    private data class PersistedBundle(
+        val room: RoomStateEntity,
+        val queue: List<QueueItemEntity>,
+        val chat: List<ChatMessageEntity>,
+        val recs: List<RecommendationEntity>,
+        val custom: List<CustomStationEntity>,
+    )
+
+    private data class ExtraBundle(
+        val sessions: List<ActivitySessionEntity>,
+        val matches: List<RumbleMatchEntity>,
+        val radio: RadioPlayerState,
+        val sort: QueueSortMode,
+    )
+
+    private data class EphemeralBundle(
+        val onAir: Long,
+        val sleep: Long?,
+        val now: Long,
+        val playing: Boolean,
+        val particles: List<ReactionParticle>,
+    )
+
+    private data class OverlayBundle(
+        val cheer: BeerCheerEvent?,
+        val rumble: LiveRumbleFeed,
+        val toast: String?,
+        val backendStatus: BackendStatus,
+        val showAuthPrompt: Boolean,
+    )
+
+    private data class NotifBundle(
+        val settings: NotificationSettings,
+        val inbox: List<NotificationLogEntry>,
+        val bgStatus: BackgroundSyncStatus,
+        val verifiedId: String?,
+        val videoSync: VideoPlaybackSync,
+    )
+}

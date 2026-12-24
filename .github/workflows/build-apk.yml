@@ -1,0 +1,138 @@
+name: Build & Publish Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/cmdline-tools/latest/bin" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Configure .env from GitHub Secrets
+        env:
+          BACKEND_API_URL: ${{ secrets.BACKEND_API_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          : > .env
+          if [ -n "$BACKEND_API_URL" ]; then
+            printf 'BACKEND_API_URL=%s\n' "$BACKEND_API_URL" >> .env
+          fi
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" >> .env
+          fi
+          if [ ! -s .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Configure google-services.json from GitHub Secrets
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+            echo "WROTE_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "WROTE_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
+          elif [ -f app/google-services.json ]; then
+            echo "Using app/google-services.json from repository."
+          else
+            echo "::warning::app/google-services.json is missing and no GOOGLE_SERVICES_JSON secret is set. APK will compile, but Firebase/Google Sign-In requires google-services.json."
+          fi
+
+      - name: Build APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          chmod +x gradlew
+          mkdir -p release-assets
+
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "Building signed release APK..."
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
+            export KEYSTORE_PATH="$GITHUB_WORKSPACE/my-upload-key.jks"
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk release-assets/app-latest.apk
+            echo "BUILD_VARIANT=release" >> "$GITHUB_ENV"
+          else
+            echo "Release signing secrets not set — building debug APK..."
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$GITHUB_WORKSPACE/debug.keystore"
+            elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+              tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 -d > "$GITHUB_WORKSPACE/debug.keystore"
+            else
+              echo "::warning::debug.keystore.base64 not found — generating a new debug keystore. Google Sign-In SHA-1 may not match Firebase unless you add DEBUG_KEYSTORE_BASE64."
+              keytool -genkeypair -v \
+                -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk release-assets/app-latest.apk
+            echo "BUILD_VARIANT=debug" >> "$GITHUB_ENV"
+          fi
+
+      - name: Clean up temporary secrets and keystores
+        if: always()
+        run: |
+          rm -f .env my-upload-key.jks debug.keystore
+          if [ "${WROTE_GOOGLE_SERVICES:-false}" = "true" ]; then
+            rm -f app/google-services.json
+          fi
+
+      - name: Move latest release tag to current commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa latest -m "Latest automated build (${BUILD_VARIANT})"
+          git push origin latest --force
+
+      - name: Publish to latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build (${{ env.BUILD_VARIANT }})
+          body: |
+            Automated **${{ env.BUILD_VARIANT }}** APK built from commit `${{ github.sha }}`.
+
+            Asset: `app-latest.apk` (for private repos, download from this release or fetch via the GitHub Releases API from your backend using a read-only token).
+          files: release-assets/app-latest.apk
+          make_latest: true

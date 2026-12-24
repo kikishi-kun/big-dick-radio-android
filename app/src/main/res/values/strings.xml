@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Big Dick Radio</string>
+    <string name="app_version_label">v5.6</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_radio">Radio</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_lounge">Lounge</string>
+    <string name="nav_rumble">Rumble</string>
+    <string name="auth_sign_in_button">Sign in with Google</string>
+</resources>

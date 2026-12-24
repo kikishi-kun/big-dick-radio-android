@@ -1,0 +1,690 @@
+package com.example
+
+import android.Manifest
+import android.app.Application
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Celebration
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Radio
+import androidx.compose.material.icons.outlined.SportsMma
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Celebration
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SportsMma
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.audio.PlaybackStatus
+import com.example.auth.AuthGateState
+import com.example.auth.AuthenticatedUser
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.isValidGoogleUser
+import com.example.auth.signOutGoogle
+import com.example.auth.toAuthenticatedUser
+import com.example.data.BackendConnectionState
+import com.example.data.CloudSqlApiClient
+import com.example.data.RemoteMe
+import com.example.data.RoomUser
+import com.example.data.StudioDatabase
+import com.example.data.StudioRepository
+import com.example.notifications.BackgroundSyncController
+import com.example.notifications.NotificationCenter
+import com.example.notifications.RoomNotificationManager
+import com.example.ui.StudioViewModel
+import com.example.ui.components.BeerCheerDialog
+import com.example.ui.components.MiniRadioPlayerBar
+import com.example.ui.components.ReactionBurstOverlay
+import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.IncognitoSignInScreen
+import com.example.ui.screens.LoungeScreen
+import com.example.ui.screens.NotificationsDialog
+import com.example.ui.screens.RadioScreen
+import com.example.ui.screens.RumbleScreen
+import com.example.ui.screens.SettingsDialog
+import com.example.ui.screens.StatsDialog
+import com.example.ui.theme.BbcRadio2Theme
+import com.example.ui.theme.BeerAmber
+import com.example.ui.theme.CarbonCanvas
+import com.example.ui.theme.CarbonCard
+import com.example.ui.theme.CarbonChip
+import com.example.ui.theme.EmeraldLive
+import com.example.ui.theme.FfxivCyan
+import com.example.ui.theme.LiveRed
+import com.example.ui.theme.PartyMagenta
+import com.example.ui.theme.StudioBlue
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.XmasCrimson
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class RoomTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+) {
+    HOME("Home", Icons.Rounded.Home, Icons.Outlined.Home),
+    RADIO("Radio", Icons.Rounded.Radio, Icons.Outlined.Radio),
+    CHAT("Chat", Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline),
+    LOUNGE("Lounge", Icons.Rounded.Celebration, Icons.Outlined.Celebration),
+    RUMBLE("Rumble", Icons.Rounded.SportsMma, Icons.Outlined.SportsMma),
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        setContent {
+            BbcRadio2Theme {
+                AppEntry()
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppEntry() {
+    val context = LocalContext.current
+    val application = context.applicationContext as Application
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var authGate by remember { mutableStateOf<AuthGateState>(AuthGateState.Checking) }
+    var verifyingUid by remember { mutableStateOf<String?>(null) }
+
+    val wipeAndSignOut: () -> Unit = remember(context, credentialManager, scope) {
+        {
+            verifyingUid = null
+            NotificationCenter.resetSession(context, clearInbox = true)
+            BackgroundSyncController.stopAll(context)
+            scope.launch {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching {
+                        StudioRepository(StudioDatabase.getInstance(context).studioDao()).clearAllLocalData()
+                    }
+                }
+            }
+            authGate = AuthGateState.SignedOut
+            signOutGoogle(credentialManager, scope) {}
+        }
+    }
+
+    val verifyAndAuthorize: (AuthenticatedUser) -> Unit = remember(context, scope, wipeAndSignOut) {
+        { user ->
+            if (verifyingUid == user.uid && (authGate is AuthGateState.Verifying || authGate is AuthGateState.Authorized)) {
+                Unit
+            } else {
+                verifyingUid = user.uid
+                authGate = AuthGateState.Verifying(user)
+                scope.launch {
+                    try {
+                        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                        if (firebaseUser == null || firebaseUser.uid != user.uid || !firebaseUser.isValidGoogleUser()) {
+                            wipeAndSignOut()
+                            return@launch
+                        }
+                        if (!CloudSqlApiClient.isConfigured) {
+                            wipeAndSignOut()
+                            return@launch
+                        }
+                        val verification = CloudSqlApiClient.verifyAuthorizedUser(user.uid)
+                        val remoteMe = verification.getOrNull()
+                        if (remoteMe != null && CloudSqlApiClient.isAuthorizedMe(remoteMe, user.uid)) {
+                            NotificationCenter.setApprovedFirebaseUid(context, user.uid)
+                            NotificationCenter.saveRemoteUserId(context, remoteMe.userId)
+                            authGate = AuthGateState.Authorized(user = user, remoteMe = remoteMe)
+                        } else {
+                            wipeAndSignOut()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        wipeAndSignOut()
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val auth = Firebase.auth
+        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+            val current = firebaseAuth.currentUser
+            when {
+                current == null -> {
+                    val currentGate = authGate
+                    if (currentGate is AuthGateState.Authorized || currentGate is AuthGateState.Verifying) {
+                        verifyingUid = null
+                        NotificationCenter.resetSession(context, clearInbox = true)
+                        BackgroundSyncController.stopAll(context)
+                        scope.launch {
+                            withContext(NonCancellable + Dispatchers.IO) {
+                                runCatching {
+                                    StudioRepository(StudioDatabase.getInstance(context).studioDao()).clearAllLocalData()
+                                }
+                            }
+                        }
+                        authGate = AuthGateState.SignedOut
+                    }
+                }
+                !current.isValidGoogleUser() -> wipeAndSignOut()
+                else -> {
+                    val gate = authGate
+                    if (gate is AuthGateState.Authorized && gate.user.uid != current.uid) {
+                        wipeAndSignOut()
+                    }
+                }
+            }
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(Unit) {
+        val existing = runCatching { Firebase.auth.currentUser }.getOrNull()
+        when {
+            existing != null && existing.isValidGoogleUser() -> {
+                verifyAndAuthorize(existing.toAuthenticatedUser())
+            }
+            existing != null -> wipeAndSignOut()
+            else -> {
+                attemptAutoSignIn(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = verifyAndAuthorize,
+                    onUnauthenticated = {
+                        verifyingUid = null
+                        authGate = AuthGateState.SignedOut
+                    },
+                    scope = scope,
+                )
+            }
+        }
+    }
+
+    when (val gate = authGate) {
+        is AuthGateState.Authorized -> {
+            key(gate.user.uid) {
+                val studioViewModel: StudioViewModel = viewModel(
+                    key = gate.user.uid,
+                    factory = StudioViewModel.provideFactory(
+                        application = application,
+                        user = gate.user,
+                        remoteMe = gate.remoteMe,
+                        onAccessRevoked = wipeAndSignOut,
+                    ),
+                )
+                AuthenticatedStudioApp(
+                    viewModel = studioViewModel,
+                    onRequestSignOut = {
+                        studioViewModel.onSignedOut()
+                    },
+                )
+            }
+        }
+        AuthGateState.Checking,
+        is AuthGateState.Verifying,
+        -> {
+            IncognitoSignInScreen(
+                isBusy = true,
+                onAuthSuccess = verifyAndAuthorize,
+                onAuthError = wipeAndSignOut,
+            )
+        }
+        AuthGateState.SignedOut -> {
+            IncognitoSignInScreen(
+                isBusy = false,
+                onAuthSuccess = verifyAndAuthorize,
+                onAuthError = wipeAndSignOut,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AuthenticatedStudioApp(
+    viewModel: StudioViewModel,
+    onRequestSignOut: () -> Unit,
+) {
+    val context = LocalContext.current
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var activeTab by remember { mutableStateOf(RoomTab.HOME) }
+    var showStats by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showNotifications by remember { mutableStateOf(false) }
+    var hasNotifPermission by remember {
+        mutableStateOf(RoomNotificationManager.hasNotificationPermission(context))
+    }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || RoomNotificationManager.hasNotificationPermission(context)
+        viewModel.onNotificationPermissionUpdated()
+    }
+    val requestNotifPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            hasNotifPermission = RoomNotificationManager.hasNotificationPermission(context)
+        }
+    }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.toastMessage) {
+        state.toastMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearToast()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onAppResumed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    BackHandler(enabled = activeTab != RoomTab.HOME) {
+        activeTab = RoomTab.HOME
+    }
+
+    val ambientGlow by animateColorAsState(
+        targetValue = when {
+            state.roomState.partyMode -> PartyMagenta.copy(alpha = 0.14f)
+            state.roomState.christmasMode -> XmasCrimson.copy(alpha = 0.13f)
+            state.roomState.ffxivMode -> FfxivCyan.copy(alpha = 0.12f)
+            else -> Color.Transparent
+        },
+        label = "ambient_glow",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CarbonCanvas)
+            .background(
+                Brush.verticalGradient(
+                    listOf(ambientGlow, Color.Transparent, ambientGlow.copy(alpha = ambientGlow.alpha * 0.6f))
+                )
+            ),
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = CarbonCanvas.copy(alpha = 0.92f),
+                        titleContentColor = TextPrimary,
+                    ),
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.app_icon_rooster),
+                                contentDescription = "Big Dick Radio app icon",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                            )
+                            Text(
+                                text = "Big Dick Radio",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    },
+                    actions = {
+                        val backend = state.backendStatus
+                        val (pillColor, pillText) = when (backend.state) {
+                            BackendConnectionState.CONNECTED -> EmeraldLive to "LIVE"
+                            BackendConnectionState.CONNECTING -> StudioBlue to "SYNC"
+                            BackendConnectionState.ERROR -> LiveRed to "Offline"
+                            BackendConnectionState.NOT_CONFIGURED,
+                            BackendConnectionState.READY,
+                            -> BeerAmber to "Offline"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable {
+                                    when (backend.state) {
+                                        BackendConnectionState.CONNECTED -> viewModel.refreshNow()
+                                        BackendConnectionState.CONNECTING -> Unit
+                                        else -> showSettings = true
+                                    }
+                                }
+                                .padding(horizontal = 4.dp)
+                                .testTag("top_sync_status_pill"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = pillColor.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, pillColor.copy(alpha = 0.6f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .background(pillColor, CircleShape),
+                                    )
+                                    Text(
+                                        text = pillText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = pillColor,
+                                    )
+                                }
+                            }
+                        }
+                        val isMuted = state.notificationSettings.isMutedNow(state.nowMs)
+                        val unread = state.unreadNotificationCount
+                        IconButton(
+                            onClick = {
+                                hasNotifPermission = RoomNotificationManager.hasNotificationPermission(context)
+                                showNotifications = true
+                            },
+                            modifier = Modifier.testTag("top_notifications_button"),
+                        ) {
+                            BadgedBox(
+                                badge = {
+                                    if (unread > 0) {
+                                        Badge(containerColor = LiveRed) {
+                                            Text(
+                                                text = if (unread > 9) "9+" else unread.toString(),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (isMuted) Icons.Rounded.NotificationsOff else Icons.Rounded.Notifications,
+                                    contentDescription = "Notifications",
+                                    tint = if (isMuted) BeerAmber else if (unread > 0) StudioBlue else TextSecondary,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { showStats = true },
+                            modifier = Modifier.testTag("top_stats_button"),
+                        ) {
+                            Icon(Icons.Rounded.BarChart, contentDescription = "Statistics", tint = TextSecondary)
+                        }
+                        IconButton(
+                            onClick = { showSettings = true },
+                            modifier = Modifier.testTag("top_settings_button"),
+                        ) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings & Release Notes", tint = TextSecondary)
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (activeTab != RoomTab.RADIO && state.radioState.station != null) {
+                        MiniRadioPlayerBar(
+                            radioState = state.radioState,
+                            onAirSeconds = state.onAirSeconds,
+                            onOpenRadio = { activeTab = RoomTab.RADIO },
+                            onTogglePlay = viewModel::toggleRadioPlayPause,
+                            onToggleMute = viewModel::toggleRadioMute,
+                            onClose = viewModel::stopRadio,
+                        )
+                    }
+                    NavigationBar(
+                        containerColor = CarbonCard,
+                        tonalElevation = 0.dp,
+                    ) {
+                        RoomTab.entries.forEach { tab ->
+                            val selected = activeTab == tab
+                            val showDot = (tab == RoomTab.RADIO && state.radioState.status == PlaybackStatus.PLAYING) ||
+                                (tab == RoomTab.LOUNGE && state.roomState.partyMode)
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { activeTab = tab },
+                                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                                icon = {
+                                    BadgedBox(
+                                        badge = {
+                                            if (showDot) {
+                                                Badge(
+                                                    containerColor = if (tab == RoomTab.RADIO) LiveRed else PartyMagenta,
+                                                    modifier = Modifier.size(8.dp),
+                                                )
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label,
+                                        )
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = if (tab == RoomTab.RADIO) LiveRed else StudioBlue,
+                                    selectedTextColor = TextPrimary,
+                                    indicatorColor = CarbonChip,
+                                    unselectedIconColor = TextSecondary,
+                                    unselectedTextColor = TextSecondary,
+                                ),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                when (activeTab) {
+                    RoomTab.HOME -> HomeScreen(
+                        state = state,
+                        onToggleParty = viewModel::togglePartyMode,
+                        onToggleXmas = viewModel::toggleChristmasMode,
+                        onToggleFfxiv = viewModel::toggleFfxivMode,
+                        onTogglePlayback = viewModel::toggleVideoPlayback,
+                        onNextVideo = viewModel::playNextInQueue,
+                        onReact = viewModel::reactToCurrent,
+                        onSortChange = viewModel::setQueueSort,
+                        onVote = viewModel::voteQueueItem,
+                        onPlayItem = viewModel::playQueueItem,
+                        onDeleteItem = viewModel::deleteQueueItem,
+                        onAddQueueItem = viewModel::addQueueItem,
+                        onOpenRadio = { activeTab = RoomTab.RADIO },
+                        onResyncVideo = viewModel::resyncVideoPlayback,
+                        onVideoEnded = viewModel::onStageVideoEnded,
+                    )
+                    RoomTab.RADIO -> RadioScreen(
+                        state = state,
+                        onPlayStation = viewModel::playStation,
+                        onTogglePlay = viewModel::toggleRadioPlayPause,
+                        onSkip = viewModel::skipStation,
+                        onShuffle = viewModel::shuffleStation,
+                        onToggleMute = viewModel::toggleRadioMute,
+                        onVolumeChange = viewModel::setRadioVolume,
+                        onToggleFavorite = viewModel::toggleFavoriteStation,
+                        onSetSleepTimer = viewModel::setSleepTimerMinutes,
+                        onAddCustomStation = viewModel::addCustomStation,
+                        onDeleteCustomStation = viewModel::deleteCustomStation,
+                    )
+                    RoomTab.CHAT -> ChatScreen(
+                        state = state,
+                        onSendChat = viewModel::sendChatMessage,
+                        onAddRecommendation = viewModel::addRecommendation,
+                        onToggleRecommendation = viewModel::toggleRecommendation,
+                        onDeleteRecommendation = viewModel::deleteRecommendation,
+                    )
+                    RoomTab.LOUNGE -> LoungeScreen(
+                        state = state,
+                        onToggleParty = viewModel::togglePartyMode,
+                        onStartActivity = viewModel::startActivity,
+                        onStopActivity = viewModel::stopActivity,
+                        onAdjustDrinks = viewModel::adjustDrinks,
+                        onAdjustWater = viewModel::adjustWater,
+                        onToggleMeal = viewModel::toggleMeal,
+                        onSaveSleep = viewModel::updateSleepTimes,
+                    )
+                    RoomTab.RUMBLE -> RumbleScreen(
+                        state = state,
+                        rafaelStats = viewModel.computeFighterStats(RoomUser.RAFAEL),
+                        texasStats = viewModel.computeFighterStats(RoomUser.TEXAS),
+                        onToggleLifeStatus = viewModel::toggleLifeStatus,
+                        onStartMatch = viewModel::startRumbleMatch,
+                        onClaimBailout = viewModel::claimBailout,
+                    )
+                }
+            }
+        }
+
+        ReactionBurstOverlay(particles = state.reactionParticles, nowMs = state.nowMs)
+
+        BeerCheerDialog(event = state.beerCheer, onDismiss = viewModel::dismissBeerCheer)
+
+        if (showStats) {
+            StatsDialog(state = state, onDismiss = { showStats = false })
+        }
+        if (showSettings) {
+            SettingsDialog(
+                state = state,
+                onReconnectBackend = viewModel::refreshNow,
+                onGoogleAuthSuccess = viewModel::onGoogleAuthSuccess,
+                onGoogleAuthError = viewModel::onGoogleAuthError,
+                onSignOut = {
+                    showSettings = false
+                    onRequestSignOut()
+                },
+                onDismiss = { showSettings = false },
+            )
+        }
+        if (showNotifications) {
+            NotificationsDialog(
+                settings = state.notificationSettings,
+                inbox = state.notificationInbox,
+                backgroundStatus = state.backgroundSyncStatus,
+                hasOsPermission = hasNotifPermission,
+                nowMs = state.nowMs,
+                onRequestPermission = requestNotifPermission,
+                onOpenBatterySettings = { BackgroundSyncController.openBatteryOptimizationSettings(context) },
+                onUpdateSettings = viewModel::updateNotificationSettings,
+                onToggleKind = viewModel::toggleNotificationKind,
+                onMuteForMinutes = viewModel::muteNotificationsForMinutes,
+                onMarkAllRead = viewModel::markAllNotificationsRead,
+                onClearInbox = viewModel::clearNotificationInbox,
+                onSendTestAlert = viewModel::sendTestNotification,
+                onDismiss = { showNotifications = false },
+            )
+        }
+    }
+}
