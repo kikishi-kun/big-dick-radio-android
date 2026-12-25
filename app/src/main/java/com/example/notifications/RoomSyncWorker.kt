@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.data.CloudSqlApiClient
 import com.example.data.HttpAuthException
+import com.example.update.AppUpdateCoordinator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 
@@ -42,6 +43,7 @@ class RoomSyncWorker(
                     return@fold Result.success()
                 }
                 NotificationCenter.processSnapshotForAlerts(ctx, snapshot, firebaseUser.uid)
+                AppUpdateCoordinator.checkForUpdates(ctx, force = false, allowNotification = true)
                 val curMode = NotificationCenter.backgroundStatus.value.mode
                 if (curMode == BackgroundMonitorMode.STOPPED || curMode == BackgroundMonitorMode.WORKMANAGER_ONLY) {
                     NotificationCenter.updateBackgroundStatus(

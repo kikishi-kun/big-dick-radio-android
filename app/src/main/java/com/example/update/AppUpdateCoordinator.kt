@@ -6,6 +6,7 @@ import com.example.data.HttpAuthException
 import com.example.notifications.BackgroundSyncController
 import com.example.notifications.NotificationCenter
 import com.example.notifications.NotificationKind
+import com.example.notifications.RoomNotificationManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,7 @@ import java.io.File
  * authenticated downloads, and FileProvider installation handoff.
  */
 object AppUpdateCoordinator {
-    const val AUTO_CHECK_THROTTLE_MS = 30L * 60L * 1000L
+    const val AUTO_CHECK_THROTTLE_MS = 2L * 60L * 1000L
     private const val PROGRESS_EMIT_MIN_BYTES = 64L * 1024L
     private const val PROGRESS_EMIT_MIN_INTERVAL_MS = 150L
 
@@ -66,6 +67,7 @@ object AppUpdateCoordinator {
                         installedVersionName = BuildConfig.VERSION_NAME,
                         installedBuildTimestampMs = BuildConfig.BUILD_TIMESTAMP_MS,
                         lastInstalledRemoteUpdatedAtMs = prefs.loadLastInstalledRemoteUpdatedAtMs(),
+                        installedVersionCode = BuildConfig.VERSION_CODE,
                     )
                 ) {
                     val existingApk = findMatchingDownloadedApk(appCtx, cached)
@@ -119,6 +121,44 @@ object AppUpdateCoordinator {
         return true
     }
 
+    fun retryPendingUpdateNotification(context: Context) {
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        if (!BackgroundSyncController.isSignedInAndApproved(appCtx)) return
+        val current = _state.value
+        val manifest = current.manifest ?: return
+        if (!current.hasUpdate) return
+        maybeNotifyUpdateAvailable(appCtx, manifest)
+    }
+
+    private fun maybeNotifyUpdateAvailable(appCtx: Context, manifest: ApkUpdateManifest): Boolean {
+        if (manifest.fingerprint == prefs.loadLastNotifiedFingerprint()) return false
+        NotificationCenter.ensureInitialized(appCtx)
+        if (!RoomNotificationManager.hasNotificationPermission(appCtx)) return false
+        val settings = NotificationCenter.settings.value
+        if (!settings.masterEnabled ||
+            settings.isMutedNow() ||
+            !settings.isKindEnabled(NotificationKind.APP_UPDATES) ||
+            settings.isQuietHourNow()
+        ) {
+            return false
+        }
+        val sizePart = manifest.formattedSize()?.let { " · $it" }.orEmpty()
+        val body = "${manifest.releaseName?.takeIf { it.isNotBlank() } ?: manifest.filename}$sizePart — tap to download & install."
+        val posted = NotificationCenter.dispatchAlert(
+            context = appCtx,
+            kind = NotificationKind.APP_UPDATES,
+            title = "Update available: ${manifest.displayVersionOrRelease()}",
+            body = body,
+            dedupKey = "app_update:${manifest.fingerprint}",
+            isOwnAction = false,
+        )
+        if (posted) {
+            prefs.saveLastNotifiedFingerprint(manifest.fingerprint)
+        }
+        return posted
+    }
+
     suspend fun checkForUpdates(
         context: Context,
         force: Boolean = false,
@@ -159,6 +199,7 @@ object AppUpdateCoordinator {
                     installedVersionName = BuildConfig.VERSION_NAME,
                     installedBuildTimestampMs = BuildConfig.BUILD_TIMESTAMP_MS,
                     lastInstalledRemoteUpdatedAtMs = prefs.loadLastInstalledRemoteUpdatedAtMs(),
+                    installedVersionCode = BuildConfig.VERSION_CODE,
                 )
                 if (available) {
                     prefs.saveCachedManifest(manifest)
@@ -178,18 +219,8 @@ object AppUpdateCoordinator {
                             errorMessage = null,
                         )
                     }
-                    if (allowNotification && manifest.fingerprint != prefs.loadLastNotifiedFingerprint()) {
-                        val sizePart = manifest.formattedSize()?.let { " · $it" }.orEmpty()
-                        val body = "${manifest.releaseName?.takeIf { it.isNotBlank() } ?: manifest.filename}$sizePart — tap to download & install."
-                        NotificationCenter.dispatchAlert(
-                            context = appCtx,
-                            kind = NotificationKind.APP_UPDATES,
-                            title = "Update available: ${manifest.displayVersionOrRelease()}",
-                            body = body,
-                            dedupKey = "app_update:${manifest.fingerprint}",
-                            isOwnAction = false,
-                        )
-                        prefs.saveLastNotifiedFingerprint(manifest.fingerprint)
+                    if (allowNotification) {
+                        maybeNotifyUpdateAvailable(appCtx, manifest)
                     }
                 } else {
                     prefs.saveCachedManifest(null)

@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import com.example.notifications.BackgroundSyncController
 import com.example.notifications.NotificationCenter
+import com.example.update.AppUpdateCoordinator
 
 class StudioApplication : Application() {
     private var startedActivityCount = 0
@@ -12,6 +13,7 @@ class StudioApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         NotificationCenter.ensureInitialized(this)
+        AppUpdateCoordinator.ensureInitialized(this)
         if (BackgroundSyncController.isSignedInAndApproved(this)) {
             BackgroundSyncController.refreshFcmToken(this)
         }

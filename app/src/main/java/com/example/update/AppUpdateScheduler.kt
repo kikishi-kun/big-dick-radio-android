@@ -10,19 +10,19 @@ import java.util.concurrent.TimeUnit
 
 object AppUpdateScheduler {
     private const val PERIODIC_UPDATE_WORK_NAME = "studio_apk_update_check_periodic"
-    private const val CHECK_INTERVAL_HOURS = 6L
+    private const val CHECK_INTERVAL_MINUTES = 15L
 
     fun schedulePeriodic(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        val request = PeriodicWorkRequestBuilder<AppUpdateCheckWorker>(CHECK_INTERVAL_HOURS, TimeUnit.HOURS)
+        val request = PeriodicWorkRequestBuilder<AppUpdateCheckWorker>(CHECK_INTERVAL_MINUTES, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .build()
         runCatching {
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 PERIODIC_UPDATE_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request,
             )
         }

@@ -8,6 +8,7 @@ import com.example.notifications.AntiSpamDecision
 import com.example.notifications.NotificationAntiSpamGuard
 import com.example.notifications.NotificationKind
 import com.example.notifications.NotificationSettings
+import com.example.notifications.RoomNotificationManager
 import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.AppUpdateHeaderTitle
 import com.example.ui.theme.BbcRadio2Theme
@@ -20,6 +21,7 @@ import com.example.update.SemanticVersion
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -164,14 +166,61 @@ class AppUpdateTest {
     }
 
     @Test
+    fun versionComparator_handlesReleaseNameBuildCodesAndFingerprint() {
+        val v57Build57 = sampleManifest(
+            tagName = "latest",
+            releaseName = "Big Dick Radio v5.7 (build 57 · debug)",
+            updatedAt = "2026-12-25T10:00:00Z",
+        )
+        val v57Build58 = sampleManifest(
+            tagName = "latest",
+            releaseName = "Big Dick Radio v5.7 (build 58 · debug)",
+            updatedAt = "2026-12-25T10:00:00Z",
+        )
+
+        assertEquals(57, v57Build57.parsedBuildCode)
+        assertEquals(58, v57Build58.parsedBuildCode)
+        assertNotEquals(v57Build57.fingerprint, v57Build58.fingerprint)
+        assertEquals("bbc_radio2_app_updates_v2", RoomNotificationManager.CHANNEL_APP_UPDATES)
+
+        assertTrue(
+            AppUpdateVersionComparator.isUpdateAvailable(
+                manifest = v57Build57,
+                installedVersionName = "5.6",
+                installedBuildTimestampMs = 1_000_000L,
+                lastInstalledRemoteUpdatedAtMs = 0L,
+                installedVersionCode = 56,
+            )
+        )
+        assertFalse(
+            AppUpdateVersionComparator.isUpdateAvailable(
+                manifest = v57Build57,
+                installedVersionName = "5.7",
+                installedBuildTimestampMs = 1_000_000L,
+                lastInstalledRemoteUpdatedAtMs = 0L,
+                installedVersionCode = 57,
+            )
+        )
+        assertTrue(
+            AppUpdateVersionComparator.isUpdateAvailable(
+                manifest = v57Build58,
+                installedVersionName = "5.7",
+                installedBuildTimestampMs = 1_000_000L,
+                lastInstalledRemoteUpdatedAtMs = 0L,
+                installedVersionCode = 57,
+            )
+        )
+    }
+
+    @Test
     fun versionComparator_rollingLatestUsesGraceWindowAndInstalledTimestamp() {
         val baseBuildMs = 1_798_192_800_000L // 2026-12-25T10:00:00Z
         val manifest = sampleManifest(
             tagName = "latest",
             releaseName = "Latest Build (debug)",
-            updatedAt = "2026-12-25T10:04:00Z",
+            updatedAt = "2026-12-25T10:02:00Z",
         )
-        // Within 5m grace window: must not trigger update
+        // Within 3m grace window: must not trigger update
         assertFalse(
             AppUpdateVersionComparator.isUpdateAvailable(
                 manifest = manifest,
@@ -184,9 +233,9 @@ class AppUpdateTest {
         val newerManifest = sampleManifest(
             tagName = "latest",
             releaseName = "Latest Build (debug)",
-            updatedAt = "2026-12-25T10:06:00Z",
+            updatedAt = "2026-12-25T10:04:00Z",
         )
-        // Past 5m grace window: triggers update
+        // Past 3m grace window: triggers update
         assertTrue(
             AppUpdateVersionComparator.isUpdateAvailable(
                 manifest = newerManifest,

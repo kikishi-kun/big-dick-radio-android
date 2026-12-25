@@ -90,10 +90,14 @@ data class ApkUpdateManifest(
     val message: String? = null,
 ) {
     val fingerprint: String
-        get() = "${tagName.orEmpty()}|${updatedAt.orEmpty()}|${sizeBytes ?: 0L}"
+        get() = "${tagName.orEmpty()}|${releaseName.orEmpty()}|${updatedAt.orEmpty()}|${sizeBytes ?: 0L}"
 
     val parsedVersion: SemanticVersion?
         get() = SemanticVersion.parse(tagName) ?: SemanticVersion.extractFromText(releaseName)
+
+    val parsedBuildCode: Int?
+        get() = releaseName?.let { BUILD_CODE_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            ?: tagName?.let { BUILD_CODE_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() }
 
     fun displayBadgeLabel(): String {
         val rawTag = tagName?.trim()?.takeIf { it.isNotBlank() }
@@ -146,6 +150,8 @@ data class ApkUpdateManifest(
         }
 
     companion object {
+        private val BUILD_CODE_REGEX = Regex("""\bbuild\s+(\d+)\b""", RegexOption.IGNORE_CASE)
+
         fun fromJson(obj: JSONObject): ApkUpdateManifest {
             val available = obj.optBoolean("available", false)
             val configured = obj.optBoolean("configured", available)
@@ -181,20 +187,27 @@ data class ApkUpdateManifest(
 }
 
 object AppUpdateVersionComparator {
-    const val ROLLING_BUILD_GRACE_MS = 5L * 60L * 1000L
+    const val ROLLING_BUILD_GRACE_MS = 3L * 60L * 1000L
 
     fun isUpdateAvailable(
         manifest: ApkUpdateManifest,
         installedVersionName: String,
         installedBuildTimestampMs: Long,
         lastInstalledRemoteUpdatedAtMs: Long,
+        installedVersionCode: Int = 0,
     ): Boolean {
         if (!manifest.available || !manifest.configured) return false
 
         val remoteSemVer = manifest.parsedVersion
         val installedSemVer = SemanticVersion.parse(installedVersionName)
         if (remoteSemVer != null && installedSemVer != null) {
-            return remoteSemVer > installedSemVer
+            val cmp = remoteSemVer.compareTo(installedSemVer)
+            if (cmp != 0) return cmp > 0
+            val remoteBuildCode = manifest.parsedBuildCode
+            if (remoteBuildCode != null && installedVersionCode > 0) {
+                return remoteBuildCode > installedVersionCode
+            }
+            return false
         }
 
         val remoteUpdatedAtMs = manifest.updatedAtMs ?: return false

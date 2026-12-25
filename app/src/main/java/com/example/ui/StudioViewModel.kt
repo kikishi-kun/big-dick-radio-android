@@ -435,6 +435,16 @@ class StudioViewModel(
                         }
                     }
                 }
+                // Periodic foreground APK update check every 5 minutes
+                if (tickCount % 300 == 0 && hasAuthorizedSession()) {
+                    viewModelScope.launch {
+                        AppUpdateCoordinator.checkForUpdates(
+                            context = getApplication(),
+                            force = false,
+                            allowNotification = true,
+                        )
+                    }
+                }
             }
         }
     }
@@ -459,7 +469,7 @@ class StudioViewModel(
             AppUpdateCoordinator.checkForUpdates(
                 context = getApplication(),
                 force = manual,
-                allowNotification = !manual,
+                allowNotification = true,
             )
         }
     }
@@ -495,10 +505,12 @@ class StudioViewModel(
 
     fun updateNotificationSettings(updated: NotificationSettings) {
         NotificationCenter.updateSettings(getApplication(), updated)
+        AppUpdateCoordinator.retryPendingUpdateNotification(getApplication())
     }
 
     fun toggleNotificationKind(kind: NotificationKind, enabled: Boolean) {
         NotificationCenter.toggleKind(getApplication(), kind, enabled)
+        AppUpdateCoordinator.retryPendingUpdateNotification(getApplication())
     }
 
     fun muteNotificationsForMinutes(minutes: Int?) {
@@ -518,6 +530,7 @@ class StudioViewModel(
 
     fun onNotificationPermissionUpdated() {
         BackgroundSyncController.sync(getApplication(), allowStartService = true)
+        AppUpdateCoordinator.retryPendingUpdateNotification(getApplication())
     }
 
     fun sendTestNotification() {

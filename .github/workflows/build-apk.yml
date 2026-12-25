@@ -80,6 +80,14 @@ jobs:
           chmod +x gradlew
           mkdir -p release-assets
 
+          APP_VERSION=$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          APP_VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)
+          BUILD_TIMESTAMP_MS=$(date +%s%3N)
+          export BUILD_TIMESTAMP_MS
+          echo "APP_VERSION=${APP_VERSION:-latest}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${APP_VERSION_CODE:-0}" >> "$GITHUB_ENV"
+          echo "BUILD_TIMESTAMP_MS=${BUILD_TIMESTAMP_MS}" >> "$GITHUB_ENV"
+
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Building signed release APK..."
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
@@ -129,9 +137,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Latest Build (${{ env.BUILD_VARIANT }})
+          name: Big Dick Radio v${{ env.APP_VERSION }} (build ${{ env.APP_VERSION_CODE }} · ${{ env.BUILD_VARIANT }})
           body: |
-            Automated **${{ env.BUILD_VARIANT }}** APK built from commit `${{ github.sha }}`.
+            Automated **${{ env.BUILD_VARIANT }}** APK **v${{ env.APP_VERSION }}** (build `${{ env.APP_VERSION_CODE }}`) built from commit `${{ github.sha }}`.
 
             Asset: `app-latest.apk` (for private repos, download from this release or fetch via the GitHub Releases API from your backend using a read-only token).
           files: release-assets/app-latest.apk

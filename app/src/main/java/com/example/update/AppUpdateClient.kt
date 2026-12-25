@@ -210,6 +210,7 @@ object AppUpdateClient {
                 .url(url)
                 .header("Authorization", "Bearer $token")
                 .header("Accept", acceptHeader)
+                .header("Cache-Control", "no-cache")
                 .get()
                 .build()
         )

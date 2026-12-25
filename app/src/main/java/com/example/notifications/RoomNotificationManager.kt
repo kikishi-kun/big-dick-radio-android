@@ -19,13 +19,15 @@ import com.example.R
 object RoomNotificationManager {
     const val CHANNEL_ROOM_ALERTS = "bbc_radio2_room_alerts"
     const val CHANNEL_SOUNDBOARD = "bbc_radio2_soundboard_alerts"
-    const val CHANNEL_APP_UPDATES = "bbc_radio2_app_updates"
+    const val CHANNEL_APP_UPDATES = "bbc_radio2_app_updates_v2"
+    private const val LEGACY_CHANNEL_APP_UPDATES = "bbc_radio2_app_updates"
     const val CHANNEL_BACKGROUND_SERVICE = "bbc_radio2_background_sync"
     const val SERVICE_NOTIFICATION_ID = 9001
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_APP_UPDATES) }
         val roomChannel = NotificationChannel(
             CHANNEL_ROOM_ALERTS,
             "Big Dick Radio Room Alerts",
@@ -43,7 +45,7 @@ object RoomNotificationManager {
         val updatesChannel = NotificationChannel(
             CHANNEL_APP_UPDATES,
             "App Updates",
-            NotificationManager.IMPORTANCE_DEFAULT,
+            NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "Alerts when a new Big Dick Radio APK build is ready to download and install"
         }
@@ -174,11 +176,19 @@ object RoomNotificationManager {
             .setStyle(NotificationCompat.BigTextStyle().bigText(finalBody))
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(bundleBursts)
+            .setOnlyAlertOnce(if (kind == NotificationKind.APP_UPDATES) false else bundleBursts)
             .setPriority(
-                if (kind == NotificationKind.SOUNDBOARD_ALERTS) NotificationCompat.PRIORITY_LOW
-                else NotificationCompat.PRIORITY_DEFAULT
+                when (kind) {
+                    NotificationKind.SOUNDBOARD_ALERTS -> NotificationCompat.PRIORITY_LOW
+                    NotificationKind.APP_UPDATES -> NotificationCompat.PRIORITY_HIGH
+                    else -> NotificationCompat.PRIORITY_DEFAULT
+                }
             )
+            .apply {
+                if (kind == NotificationKind.APP_UPDATES) {
+                    setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+                }
+            }
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setGroup("bbc_radio2_${kind.id}")
             .build()

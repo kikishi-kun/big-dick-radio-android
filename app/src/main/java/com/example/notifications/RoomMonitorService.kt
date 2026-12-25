@@ -13,6 +13,7 @@ import androidx.core.app.ServiceCompat
 import com.example.auth.getFreshFirebaseIdToken
 import com.example.data.CloudSqlApiClient
 import com.example.data.HttpAuthException
+import com.example.update.AppUpdateCoordinator
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
@@ -42,12 +43,14 @@ class RoomMonitorService : Service() {
         private const val POLL_INTERVAL_DISCONNECTED_MS = 15_000L
         private const val POLL_INTERVAL_WS_404_MS = 10_000L
         private const val INVALIDATE_DEBOUNCE_MS = 350L
+        private const val UPDATE_CHECK_INTERVAL_MS = 5L * 60L * 1000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeWebSocket: WebSocket? = null
     private var wsConnectJob: Job? = null
     private var pollJob: Job? = null
+    private var updateCheckJob: Job? = null
     private var reconnectJob: Job? = null
     private var invalidateSyncJob: Job? = null
     private var reconnectAttempt = 0
@@ -147,6 +150,7 @@ class RoomMonitorService : Service() {
         } else {
             // App is backgrounded or closed: take over live connection
             connectBackgroundMonitor()
+            startBackgroundUpdateChecks()
         }
     }
 
@@ -369,6 +373,22 @@ class RoomMonitorService : Service() {
         pollJob = null
     }
 
+    private fun startBackgroundUpdateChecks() {
+        if (updateCheckJob?.isActive == true) return
+        updateCheckJob = serviceScope.launch {
+            while (!NotificationCenter.isAppForeground.value &&
+                BackgroundSyncController.shouldRunBackground(this@RoomMonitorService)
+            ) {
+                AppUpdateCoordinator.checkForUpdates(
+                    context = this@RoomMonitorService,
+                    force = false,
+                    allowNotification = true,
+                )
+                delay(UPDATE_CHECK_INTERVAL_MS)
+            }
+        }
+    }
+
     private fun scheduleReconnect(slowBackoff: Boolean = false) {
         reconnectJob?.cancel()
         val delaySec = if (slowBackoff) 60L else minOf(60L, 2L shl reconnectAttempt.coerceAtMost(5))
@@ -391,6 +411,8 @@ class RoomMonitorService : Service() {
         reconnectJob = null
         invalidateSyncJob?.cancel()
         invalidateSyncJob = null
+        updateCheckJob?.cancel()
+        updateCheckJob = null
         stopPollingFallback()
         activeWebSocket?.close(1000, "monitor_standby")
         activeWebSocket = null
