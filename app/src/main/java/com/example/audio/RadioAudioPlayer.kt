@@ -96,7 +96,7 @@ class RadioAudioPlayer {
         val current = _state.value
         val mp = mediaPlayer
         when {
-            current.status == PlaybackStatus.PLAYING && mp != null -> {
+            (current.status == PlaybackStatus.PLAYING || current.status == PlaybackStatus.BUFFERING) && mp != null -> {
                 releaseInternal()
                 _state.update { it.copy(status = PlaybackStatus.IDLE, errorMessage = null) }
             }

@@ -253,6 +253,8 @@ class StudioViewModel(
     private var lastRemotePlaybackKey: String? = null
     private var userPausedPlaybackKey: String? = null
     private var lastAutoAdvancedRemoteId: String? = null
+    private var lastRemoteRadioStationId: String? = null
+    private var userStoppedRadioStationId: String? = null
     private var syncedMaps = StudioRepository.SyncedIdMaps(emptyMap(), emptyMap(), emptyMap(), emptyMap())
     private val _backendStatus = MutableStateFlow(
         BackendStatus(
@@ -957,10 +959,15 @@ class StudioViewModel(
                             if (senderId == null || senderId != remoteUserId) {
                                 if (event in setOf("play", "switch", "next", "resync", "seek", "sync")) {
                                     userPausedPlaybackKey = null
-                                    _isVideoPlaying.value = true
+                                    if (!isRadioOn()) {
+                                        _isVideoPlaying.value = true
+                                    }
                                 }
                                 scheduleInvalidatedSync()
                             }
+                        }
+                        "radio", "party", "party_state" -> {
+                            scheduleInvalidatedSync()
                         }
                     }
                 }
@@ -1036,9 +1043,95 @@ class StudioViewModel(
         if (switchedOrRestarted) {
             userPausedPlaybackKey = null
             lastAutoAdvancedRemoteId = null
-            _isVideoPlaying.value = !sync.isPaused
-        } else if (userPausedPlaybackKey != key && !sync.isPaused) {
+            _isVideoPlaying.value = !sync.isPaused && !isRadioOn()
+        } else if (userPausedPlaybackKey != key && !sync.isPaused && !isRadioOn()) {
             _isVideoPlaying.value = true
+        }
+    }
+
+    private fun isRadioOn(): Boolean {
+        val status = radioPlayer.state.value.status
+        return status == PlaybackStatus.PLAYING || status == PlaybackStatus.BUFFERING
+    }
+
+    private fun resolveRemoteStation(
+        remoteStationId: String,
+        customStations: List<JSONObject>,
+    ): RadioStation? {
+        StudioCatalog.BUILTIN_STATIONS.find { it.id == remoteStationId }?.let { return it }
+
+        syncedMaps.stationLocalToRemote.entries
+            .find { it.value == remoteStationId }
+            ?.key
+            ?.let { localId ->
+                uiState.value.allStations.find { it.id == "custom-$localId" }?.let { return it }
+            }
+
+        uiState.value.allStations
+            .find { it.id == remoteStationId || it.id == "custom-$remoteStationId" }
+            ?.let { return it }
+
+        customStations.find { obj ->
+            val id = obj.optString("id")
+            id == remoteStationId || "custom-$id" == remoteStationId
+        }?.let { obj ->
+            val streamUrl = obj.optString("stream_url").ifBlank { obj.optString("streamUrl") }
+            if (streamUrl.isNotBlank()) {
+                val categoryId = obj.optString("category").ifBlank { obj.optString("categoryId") }
+                val remoteId = obj.optString("id")
+                val localId = syncedMaps.stationLocalToRemote.entries.find { it.value == remoteId }?.key
+                return RadioStation(
+                    id = if (localId != null) "custom-$localId" else "custom-$remoteId",
+                    name = obj.optString("name").ifBlank { "Custom Station" },
+                    category = RadioCategory.entries.find { it.id == categoryId } ?: RadioCategory.MUSIC,
+                    genre = RadioGenre.POP,
+                    streamUrl = streamUrl,
+                    source = "Custom stream",
+                    country = "Custom",
+                    flag = "📡",
+                    tagline = streamUrl,
+                    isCustom = true,
+                )
+            }
+        }
+        return null
+    }
+
+    private fun reconcileRemoteRadioSync(
+        remoteStationIdRaw: String?,
+        customStations: List<JSONObject>,
+    ) {
+        val remoteId = remoteStationIdRaw?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+        if (remoteId == null) {
+            val wasRemotePlaying = lastRemoteRadioStationId != null
+            lastRemoteRadioStationId = null
+            userStoppedRadioStationId = null
+            if (wasRemotePlaying && isRadioOn()) {
+                _onAirSeconds.value = 0L
+                radioPlayer.stop()
+            }
+            return
+        }
+
+        val switched = remoteId != lastRemoteRadioStationId
+        lastRemoteRadioStationId = remoteId
+        if (switched) {
+            userStoppedRadioStationId = null
+        } else if (userStoppedRadioStationId == remoteId) {
+            return
+        }
+
+        val station = resolveRemoteStation(remoteId, customStations) ?: return
+        val currentRadio = radioPlayer.state.value
+        val alreadyPlayingSame = isRadioOn() &&
+            (currentRadio.station?.id == station.id || currentRadio.station?.streamUrl == station.streamUrl)
+
+        if (!alreadyPlayingSame) {
+            _isVideoPlaying.value = false
+            _onAirSeconds.value = 0L
+            radioPlayer.play(station)
+        } else if (_isVideoPlaying.value) {
+            _isVideoPlaying.value = false
         }
     }
 
@@ -1057,6 +1150,7 @@ class StudioViewModel(
         syncedMaps = repository.applyRemoteSnapshot(snapshot, effectiveUserId)
         _activeUserIdVerified.value = syncedMaps.myRoomUser?.id
         reconcileRemoteVideoSync(syncedMaps.playbackSync)
+        reconcileRemoteRadioSync(syncedMaps.sharedRadioStationId, snapshot.customStations)
         NotificationCenter.processSnapshotForAlerts(getApplication(), snapshot, user.uid)
         lastRestSyncOk = true
         _backendStatus.update {
@@ -1344,6 +1438,15 @@ class StudioViewModel(
     // Radio controls
     fun playStation(station: RadioStation) {
         if (!hasAuthorizedSession()) return
+        val remoteStationId = if (station.isCustom) {
+            val localId = station.id.removePrefix("custom-").toLongOrNull()
+            localId?.let { syncedMaps.stationLocalToRemote[it] } ?: station.id
+        } else {
+            station.id
+        }
+        lastRemoteRadioStationId = remoteStationId
+        userStoppedRadioStationId = null
+        _isVideoPlaying.value = false
         _onAirSeconds.value = 0L
         radioPlayer.play(station)
         viewModelScope.launch {
@@ -1351,15 +1454,24 @@ class StudioViewModel(
                 val updatedRecent = (listOf(station.id) + state.recentStationIdsCsv.split(",").filter { it.isNotBlank() && it != station.id }).take(12)
                 state.copy(recentStationIdsCsv = updatedRecent.joinToString(","))
             }
-            pushIfSignedIn { CloudSqlApiClient.setSharedRadioStation(station.id) }
+            pushIfSignedIn { CloudSqlApiClient.setSharedRadioStation(remoteStationId) }
         }
     }
 
     fun toggleRadioPlayPause() {
         if (!hasAuthorizedSession()) return
+        val current = radioPlayer.state.value
+        val wasOn = isRadioOn()
+        if (wasOn) {
+            userStoppedRadioStationId = lastRemoteRadioStationId
+        } else if (current.station != null) {
+            userStoppedRadioStationId = null
+            _isVideoPlaying.value = false
+        }
         radioPlayer.togglePlayPause()
     }
     fun stopRadio() {
+        userStoppedRadioStationId = lastRemoteRadioStationId
         _onAirSeconds.value = 0L
         radioPlayer.stop()
     }

@@ -621,9 +621,6 @@ private fun AuthenticatedStudioApp(
                 when (activeTab) {
                     RoomTab.HOME -> HomeScreen(
                         state = state,
-                        onToggleParty = viewModel::togglePartyMode,
-                        onToggleXmas = viewModel::toggleChristmasMode,
-                        onToggleFfxiv = viewModel::toggleFfxivMode,
                         onTogglePlayback = viewModel::toggleVideoPlayback,
                         onNextVideo = viewModel::playNextInQueue,
                         onReact = viewModel::reactToCurrent,

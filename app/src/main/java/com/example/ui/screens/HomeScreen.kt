@@ -6,7 +6,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -71,7 +69,6 @@ import com.example.data.StudioCatalog
 import com.example.ui.QueueSortMode
 import com.example.ui.StudioUiState
 import com.example.ui.components.LivePill
-import com.example.ui.components.ModeChip
 import com.example.ui.components.StageVideoPlayer
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioEmptyState
@@ -96,9 +93,6 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     state: StudioUiState,
-    onToggleParty: () -> Unit,
-    onToggleXmas: () -> Unit,
-    onToggleFfxiv: () -> Unit,
     onTogglePlayback: () -> Unit,
     onNextVideo: () -> Unit,
     onReact: (kind: String, emoji: String) -> Unit,
@@ -125,39 +119,6 @@ fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Mobile Quick Mode Bar (v5.5 style)
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ModeChip("Party", "🪩", state.roomState.partyMode, PartyMagenta, "toggle_party_mode", onToggleParty)
-                ModeChip("Xmas", "🎄", state.roomState.christmasMode, XmasCrimson, "toggle_xmas_mode", onToggleXmas)
-                ModeChip("FFXIV", "💎", state.roomState.ffxivMode, FfxivCyan, "toggle_ffxiv_mode", onToggleFfxiv)
-                Surface(
-                    modifier = Modifier.testTag("active_user_badge"),
-                    shape = RoundedCornerShape(12.dp),
-                    color = CarbonChip,
-                    border = BorderStroke(1.dp, CarbonBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(state.activeUser.emoji, fontSize = 14.sp)
-                        Text(
-                            text = if (state.isIdentityVerified) state.displayNameOf(state.activeUser) else "Syncing…",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = StudioBlue,
-                        )
-                    }
-                }
-            }
-        }
-
         // Featured Big-Screen Studio Stage
         item {
             val stageBorder = when {
