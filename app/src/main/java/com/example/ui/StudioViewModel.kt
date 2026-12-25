@@ -505,6 +505,10 @@ class StudioViewModel(
         AppUpdateCoordinator.onInstallPermissionCheck(getApplication())
     }
 
+    fun dismissPostUpdateNotice() {
+        AppUpdateCoordinator.dismissPostUpdateNotice(getApplication())
+    }
+
     override fun onCleared() {
         super.onCleared()
         disconnectWebSocket()

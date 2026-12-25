@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
+
+## v5.10 (build 60) — 2026-12-25
+### Swipe Navigation & Always-On Changelog
+- Swipe left and right to switch smoothly between Home, Radio, Chat, Lounge, and Rumble screens.
+- Added persistent changelog visible before downloading updates, in a What's New popup after updating, and anytime in App Updates & Settings.
+- Automated changelog generation bundled into every APK build and GitHub Release.
+
+## v5.9 (build 59) — 2026-12-24
+### Live Soundboard Bar
+- Added Going Big Dick and I'm Pissed split soundboard buttons with clip pickers above the studio player.
+- Synced live room-wide soundboard audio playback and toast banners across connected devices.
+
+## v5.8 (build 58) — 2026-12-23
+### Video Sync & Background Alerts
+- Improved big-screen video playback synchronization, auto-advance handling, and one-tap resync controls.
+- Hardened background room sync and notification delivery for soundboard and room updates.
+
+## v5.7 (build 57) — 2026-12-22
+### In-App APK Updater
+- Added automatic in-app APK update checks, header update badges, download progress, and one-tap installation.
+- Added notification inbox, snooze/mute controls, and persistent foreground room monitor protection.
+
+## v5.6 (build 56) — 2026-12-20
+### Native Android Studio Port
+- Native Android studio port of Big Dick Radio (Together On Air) built with Kotlin & Jetpack Compose.
+- Live HTTPS radio streaming across 35 built-in stations (Portugal Live, Christmas FM, Japan & Anime, Deep Focus, Talk & News) with shuffle, favorites, sleep timer, and custom station support.
+- Watch Queue with voting, sorting, reaction bursts (10+ hall of fame), Live Chat, Recommendations, Lounge status timers, Beer Cheers overlay, Water/Meals/Sleep tracking, Portugal Supermarket Deals, and Radio Rumble Arena.
+
+## v5.5 (build 55) — 2026-12-18
+### Responsive Studio Modes
+- Mobile & tablet quick bar for Xmas, FFXIV & Party modes.
+- Improved idle player slate, status play-by-play lines, and compact responsive cards.

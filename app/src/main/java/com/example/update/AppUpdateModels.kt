@@ -2,6 +2,7 @@ package com.example.update
 
 import com.example.BuildConfig
 import com.example.data.CloudSqlApiClient
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
@@ -88,6 +89,9 @@ data class ApkUpdateManifest(
     val updatedAt: String?,
     val updatedAtMs: Long?,
     val message: String? = null,
+    val releaseNotes: String? = null,
+    val changelog: List<String> = emptyList(),
+    val changelogEntries: List<ChangelogEntry> = emptyList(),
 ) {
     val fingerprint: String
         get() = "${tagName.orEmpty()}|${releaseName.orEmpty()}|${updatedAt.orEmpty()}|${sizeBytes ?: 0L}"
@@ -136,6 +140,41 @@ data class ApkUpdateManifest(
         }
     }
 
+    fun displayChanges(): List<String> {
+        if (changelog.isNotEmpty()) return changelog
+        val parsed = AppChangelogParser.parseMarkdownNotes(releaseNotes)
+        if (parsed.isNotEmpty()) return parsed
+        val fromEntries = changelogEntries.firstOrNull()?.changes.orEmpty()
+        if (fromEntries.isNotEmpty()) return fromEntries
+        return emptyList()
+    }
+
+    fun toChangelogEntry(source: ChangelogSource = ChangelogSource.REMOTE_MANIFEST): ChangelogEntry? {
+        val items = displayChanges()
+        if (items.isEmpty()) return null
+        val normalizedTag = AppChangelogParser.normalizeVersion(tagName)
+            .takeIf { it.isNotBlank() && !it.equals("latest", ignoreCase = true) && SemanticVersion.parse(it) != null }
+        val normalizedRelease = AppChangelogParser.normalizeVersion(releaseName)
+            .takeIf { it.isNotBlank() && SemanticVersion.parse(it) != null }
+        val versionStr = normalizedTag
+            ?: normalizedRelease
+            ?: parsedVersion?.toString()
+            ?: AppChangelogParser.normalizeVersion(tagName).takeIf { it.isNotBlank() && !it.equals("latest", ignoreCase = true) }
+            ?: AppChangelogParser.normalizeVersion(releaseName).takeIf { it.isNotBlank() }
+            ?: "Update"
+        val cleanTitle = releaseName?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals(displayVersionOrRelease(), ignoreCase = true)
+        }
+        return ChangelogEntry(
+            version = versionStr,
+            versionCode = parsedBuildCode,
+            date = updatedAt?.take(10),
+            title = cleanTitle,
+            changes = items,
+            source = source,
+        )
+    }
+
     fun toJson(): JSONObject = JSONObject()
         .put("available", available)
         .put("configured", configured)
@@ -147,6 +186,11 @@ data class ApkUpdateManifest(
             if (sizeBytes != null) put("sizeBytes", sizeBytes)
             if (updatedAt != null) put("updatedAt", updatedAt)
             if (message != null) put("message", message)
+            if (!releaseNotes.isNullOrBlank()) put("releaseNotes", releaseNotes)
+            if (changelog.isNotEmpty()) put("changes", JSONArray(changelog))
+            if (changelogEntries.isNotEmpty()) {
+                put("changelogEntries", JSONArray().apply { changelogEntries.forEach { put(it.toJson()) } })
+            }
         }
 
     companion object {
@@ -167,6 +211,8 @@ data class ApkUpdateManifest(
             val updatedAt = obj.optNullableString("updatedAt")
             val updatedAtMs = CloudSqlApiClient.parseIsoToMillis(updatedAt)
             val message = obj.optNullableString("message")
+            val (rawNotes, parsedChanges) = AppChangelogParser.parseManifestChanges(obj)
+            val parsedEntries = AppChangelogParser.parseManifestChangelogEntries(obj)
             return ApkUpdateManifest(
                 available = available,
                 configured = configured,
@@ -178,6 +224,9 @@ data class ApkUpdateManifest(
                 updatedAt = updatedAt,
                 updatedAtMs = updatedAtMs,
                 message = message,
+                releaseNotes = rawNotes,
+                changelog = parsedChanges,
+                changelogEntries = parsedEntries,
             )
         }
 
@@ -240,6 +289,8 @@ data class AppUpdateUiState(
     val downloadTotalBytes: Long = 0L,
     val lastCheckedAtMs: Long? = null,
     val errorMessage: String? = null,
+    val changelogHistory: List<ChangelogEntry> = emptyList(),
+    val postUpdateNotice: PostUpdateNotice? = null,
 ) {
     val hasUpdate: Boolean
         get() = manifest != null && status in setOf(
@@ -254,5 +305,14 @@ data class AppUpdateUiState(
             (downloadBytesRead.toFloat() / downloadTotalBytes.toFloat()).coerceIn(0f, 1f)
         } else {
             null
+        }
+
+    val currentVersionEntry: ChangelogEntry?
+        get() {
+            val normInstalled = AppChangelogParser.normalizeVersion(installedVersion)
+            return changelogHistory.firstOrNull {
+                it.normalizedVersion == normInstalled ||
+                    (installedVersionCode > 0 && it.versionCode == installedVersionCode)
+            } ?: changelogHistory.firstOrNull()
         }
 }

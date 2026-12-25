@@ -1,0 +1,64 @@
+[
+  {
+    "version": "5.10",
+    "versionCode": 60,
+    "date": "2026-12-25",
+    "title": "Swipe Navigation & Always-On Changelog",
+    "changes": [
+      "Swipe left and right to switch smoothly between Home, Radio, Chat, Lounge, and Rumble screens.",
+      "Added persistent changelog visible before downloading updates, in a What's New popup after updating, and anytime in App Updates & Settings.",
+      "Automated changelog generation bundled into every APK build and GitHub Release."
+    ]
+  },
+  {
+    "version": "5.9",
+    "versionCode": 59,
+    "date": "2026-12-24",
+    "title": "Live Soundboard Bar",
+    "changes": [
+      "Added Going Big Dick and I'm Pissed split soundboard buttons with clip pickers above the studio player.",
+      "Synced live room-wide soundboard audio playback and toast banners across connected devices."
+    ]
+  },
+  {
+    "version": "5.8",
+    "versionCode": 58,
+    "date": "2026-12-23",
+    "title": "Video Sync & Background Alerts",
+    "changes": [
+      "Improved big-screen video playback synchronization, auto-advance handling, and one-tap resync controls.",
+      "Hardened background room sync and notification delivery for soundboard and room updates."
+    ]
+  },
+  {
+    "version": "5.7",
+    "versionCode": 57,
+    "date": "2026-12-22",
+    "title": "In-App APK Updater",
+    "changes": [
+      "Added automatic in-app APK update checks, header update badges, download progress, and one-tap installation.",
+      "Added notification inbox, snooze/mute controls, and persistent foreground room monitor protection."
+    ]
+  },
+  {
+    "version": "5.6",
+    "versionCode": 56,
+    "date": "2026-12-20",
+    "title": "Native Android Studio Port",
+    "changes": [
+      "Native Android studio port of Big Dick Radio (Together On Air) built with Kotlin & Jetpack Compose.",
+      "Live HTTPS radio streaming across 35 built-in stations (Portugal Live, Christmas FM, Japan & Anime, Deep Focus, Talk & News) with shuffle, favorites, sleep timer, and custom station support.",
+      "Watch Queue with voting, sorting, reaction bursts (10+ hall of fame), Live Chat, Recommendations, Lounge status timers, Beer Cheers overlay, Water/Meals/Sleep tracking, Portugal Supermarket Deals, and Radio Rumble Arena."
+    ]
+  },
+  {
+    "version": "5.5",
+    "versionCode": 55,
+    "date": "2026-12-18",
+    "title": "Responsive Studio Modes",
+    "changes": [
+      "Mobile & tablet quick bar for Xmas, FFXIV & Party modes.",
+      "Improved idle player slate, status play-by-play lines, and compact responsive cards."
+    ]
+  }
+]

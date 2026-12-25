@@ -705,6 +705,35 @@ object StudioCatalog {
 
     val RELEASE_NOTES: List<ReleaseNoteEntry> = listOf(
         ReleaseNoteEntry(
+            version = "5.10",
+            changes = listOf(
+                "Swipe left and right to switch smoothly between Home, Radio, Chat, Lounge, and Rumble screens.",
+                "Added persistent changelog visible before downloading updates, in a What's New popup after updating, and anytime in App Updates & Settings.",
+                "Automated changelog generation bundled into every APK build and GitHub Release.",
+            ),
+        ),
+        ReleaseNoteEntry(
+            version = "5.9",
+            changes = listOf(
+                "Added Going Big Dick and I'm Pissed split soundboard buttons with clip pickers above the studio player.",
+                "Synced live room-wide soundboard audio playback and toast banners across connected devices.",
+            ),
+        ),
+        ReleaseNoteEntry(
+            version = "5.8",
+            changes = listOf(
+                "Improved big-screen video playback synchronization, auto-advance handling, and one-tap resync controls.",
+                "Hardened background room sync and notification delivery for soundboard and room updates.",
+            ),
+        ),
+        ReleaseNoteEntry(
+            version = "5.7",
+            changes = listOf(
+                "Added automatic in-app APK update checks, header update badges, download progress, and one-tap installation.",
+                "Added notification inbox, snooze/mute controls, and persistent foreground room monitor protection.",
+            ),
+        ),
+        ReleaseNoteEntry(
             version = "5.6",
             changes = listOf(
                 "Native Android studio port of Big Dick Radio (Together On Air) built with Kotlin & Jetpack Compose.",

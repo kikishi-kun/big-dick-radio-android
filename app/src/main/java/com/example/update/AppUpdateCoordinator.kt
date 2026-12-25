@@ -32,6 +32,8 @@ object AppUpdateCoordinator {
 
     @Volatile
     private var initialized = false
+    @Volatile
+    private var boundContext: Context? = null
     private lateinit var prefs: AppUpdatePrefs
     private var downloadJob: Job? = null
 
@@ -47,18 +49,30 @@ object AppUpdateCoordinator {
 
     fun ensureInitialized(context: Context) {
         val appCtx = context.applicationContext
-        if (initialized) {
-            promotePendingInstallIfCompleted(appCtx)
+        if (initialized && boundContext === appCtx) {
+            val promoted = promotePendingInstallIfCompleted(appCtx)
+            if (promoted) {
+                refreshChangelogState(appCtx)
+            }
             return
         }
         synchronized(this) {
-            if (initialized) {
-                promotePendingInstallIfCompleted(appCtx)
+            if (initialized && boundContext === appCtx) {
+                val promoted = promotePendingInstallIfCompleted(appCtx)
+                if (promoted) {
+                    refreshChangelogState(appCtx)
+                }
                 return
             }
+            boundContext = appCtx
             prefs = AppUpdatePrefs(appCtx)
             initialized = true
             val promoted = promotePendingInstallIfCompleted(appCtx)
+            if (!promoted) {
+                detectDirectAppUpdate(appCtx)
+            }
+            val fullHistory = AppChangelogRepository.loadFullHistory(appCtx, prefs)
+            val postNotice = prefs.loadPendingPostUpdateNotice()
             val lastChecked = prefs.loadLastCheckedAtMs()
             if (!promoted) {
                 val cached = prefs.loadCachedManifest()
@@ -76,35 +90,114 @@ object AppUpdateCoordinator {
                         manifest = cached,
                         downloadedApkPath = existingApk?.absolutePath,
                         lastCheckedAtMs = lastChecked,
+                        changelogHistory = fullHistory,
+                        postUpdateNotice = postNotice,
                     )
                 } else {
                     if (cached != null) {
                         prefs.saveCachedManifest(null)
                         ApkInstaller.cleanupCachedApks(appCtx)
                     }
-                    _state.value = AppUpdateUiState(lastCheckedAtMs = lastChecked)
+                    _state.value = AppUpdateUiState(
+                        lastCheckedAtMs = lastChecked,
+                        changelogHistory = fullHistory,
+                        postUpdateNotice = postNotice,
+                    )
                 }
             } else {
                 _state.value = AppUpdateUiState(
                     status = AppUpdateStatus.UP_TO_DATE,
                     lastCheckedAtMs = lastChecked,
+                    changelogHistory = fullHistory,
+                    postUpdateNotice = postNotice,
                 )
             }
         }
     }
 
-    private fun promotePendingInstallIfCompleted(appCtx: Context): Boolean {
+    fun dismissPostUpdateNotice(context: Context) {
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        prefs.savePendingPostUpdateNotice(null)
+        _state.update { it.copy(postUpdateNotice = null) }
+    }
+
+    private fun refreshChangelogState(appCtx: Context) {
+        val fullHistory = AppChangelogRepository.loadFullHistory(appCtx, prefs)
+        val postNotice = prefs.loadPendingPostUpdateNotice()
+        _state.update {
+            it.copy(
+                changelogHistory = fullHistory,
+                postUpdateNotice = postNotice,
+            )
+        }
+    }
+
+    internal fun promotePendingInstallIfCompleted(
+        appCtx: Context,
+        installedVersionName: String = BuildConfig.VERSION_NAME,
+        installedVersionCode: Int = BuildConfig.VERSION_CODE,
+        installedBuildTimestampMs: Long = BuildConfig.BUILD_TIMESTAMP_MS,
+    ): Boolean {
         val pending = prefs.loadPendingInstall() ?: return false
         val currentPkgUpdateTime = ApkInstaller.currentPackageLastUpdateTime(appCtx)
-        val buildTimestampChanged = BuildConfig.BUILD_TIMESTAMP_MS != pending.buildTimestampMs
+        val buildTimestampChanged = installedBuildTimestampMs != pending.buildTimestampMs
+        val versionCodeIncreased = pending.previousVersionCode > 0 && installedVersionCode > pending.previousVersionCode
         val packageUpdated = pending.packageLastUpdateTimeMs > 0L &&
             currentPkgUpdateTime > pending.packageLastUpdateTimeMs
-        if (!buildTimestampChanged && !packageUpdated) return false
+        if (!buildTimestampChanged && !versionCodeIncreased && !packageUpdated) return false
 
         if (pending.remoteUpdatedAtMs > 0L) {
             val nextRemoteMs = maxOf(prefs.loadLastInstalledRemoteUpdatedAtMs(), pending.remoteUpdatedAtMs)
             prefs.saveLastInstalledRemoteUpdatedAtMs(nextRemoteMs)
         }
+
+        val pendingRemoteEntry = pending.changelog
+            .takeIf { it.isNotEmpty() }
+            ?.let { changes ->
+                ChangelogEntry(
+                    version = AppChangelogParser.normalizeVersion(installedVersionName)
+                        .ifBlank { pending.targetVersion ?: installedVersionName },
+                    versionCode = installedVersionCode.takeIf { it > 0 } ?: pending.targetVersionCode,
+                    title = pending.releaseName,
+                    changes = changes,
+                    source = ChangelogSource.INSTALLED_HISTORY,
+                )
+            }
+
+        val bundled = AppChangelogRepository.loadBundled(appCtx)
+        val mergedHistory = AppChangelogParser.mergeEntries(
+            bundled,
+            prefs.loadChangelogHistory(),
+            listOfNotNull(pendingRemoteEntry),
+        )
+        if (pendingRemoteEntry != null) {
+            prefs.saveChangelogHistory(mergedHistory)
+        }
+
+        val prevVer = pending.previousVersion ?: prefs.loadLastSeenVersionName() ?: installedVersionName
+        val prevCode = pending.previousVersionCode.takeIf { it > 0 } ?: prefs.loadLastSeenVersionCode()
+        val noticeEntries = AppChangelogParser.entriesBetween(
+            allEntries = mergedHistory,
+            previousVersion = prevVer,
+            previousVersionCode = prevCode,
+            currentVersion = installedVersionName,
+            currentVersionCode = installedVersionCode,
+        ).ifEmpty { listOfNotNull(pendingRemoteEntry) }
+
+        if (noticeEntries.isNotEmpty()) {
+            prefs.savePendingPostUpdateNotice(
+                PostUpdateNotice(
+                    previousVersion = AppChangelogParser.normalizeVersion(prevVer).ifBlank { prevVer },
+                    previousVersionCode = prevCode,
+                    currentVersion = AppChangelogParser.normalizeVersion(installedVersionName).ifBlank { installedVersionName },
+                    currentVersionCode = installedVersionCode,
+                    entries = noticeEntries,
+                )
+            )
+        }
+
+        prefs.saveLastSeenVersion(installedVersionCode, installedVersionName)
         prefs.clearPendingInstall()
         prefs.saveCachedManifest(null)
         ApkInstaller.cleanupCachedApks(appCtx)
@@ -116,9 +209,53 @@ object AppUpdateCoordinator {
                 downloadBytesRead = 0L,
                 downloadTotalBytes = 0L,
                 errorMessage = null,
+                changelogHistory = mergedHistory,
+                postUpdateNotice = prefs.loadPendingPostUpdateNotice(),
             )
         }
         return true
+    }
+
+    internal fun detectDirectAppUpdate(
+        appCtx: Context,
+        installedVersionName: String = BuildConfig.VERSION_NAME,
+        installedVersionCode: Int = BuildConfig.VERSION_CODE,
+    ): PostUpdateNotice? {
+        val lastCode = prefs.loadLastSeenVersionCode()
+        val lastName = prefs.loadLastSeenVersionName()
+        if (lastCode <= 0 && lastName.isNullOrBlank()) {
+            prefs.saveLastSeenVersion(installedVersionCode, installedVersionName)
+            return null
+        }
+
+        val normInstalled = AppChangelogParser.normalizeVersion(installedVersionName)
+        val normLast = AppChangelogParser.normalizeVersion(lastName)
+        val upgradedByCode = installedVersionCode > lastCode
+        val upgradedByName = normLast.isNotBlank() && normInstalled.isNotBlank() && normInstalled != normLast
+        if (!upgradedByCode && !upgradedByName) {
+            return null
+        }
+
+        val fullHistory = AppChangelogRepository.loadFullHistory(appCtx, prefs)
+        val entries = AppChangelogParser.entriesBetween(
+            allEntries = fullHistory,
+            previousVersion = normLast.ifBlank { lastName.orEmpty() },
+            previousVersionCode = lastCode,
+            currentVersion = normInstalled.ifBlank { installedVersionName },
+            currentVersionCode = installedVersionCode,
+        )
+        prefs.saveLastSeenVersion(installedVersionCode, installedVersionName)
+        if (entries.isEmpty()) return null
+
+        val notice = PostUpdateNotice(
+            previousVersion = normLast.ifBlank { lastName ?: installedVersionName },
+            previousVersionCode = lastCode,
+            currentVersion = normInstalled.ifBlank { installedVersionName },
+            currentVersionCode = installedVersionCode,
+            entries = entries,
+        )
+        prefs.savePendingPostUpdateNotice(notice)
+        return notice
     }
 
     fun retryPendingUpdateNotification(context: Context) {
@@ -144,7 +281,13 @@ object AppUpdateCoordinator {
             return false
         }
         val sizePart = manifest.formattedSize()?.let { " · $it" }.orEmpty()
-        val body = "${manifest.releaseName?.takeIf { it.isNotBlank() } ?: manifest.filename}$sizePart — tap to download & install."
+        val sizeBadge = manifest.formattedSize()?.let { " ($it)" }.orEmpty()
+        val firstChange = manifest.displayChanges().firstOrNull()
+        val body = if (!firstChange.isNullOrBlank()) {
+            "$firstChange$sizeBadge"
+        } else {
+            "${manifest.releaseName?.takeIf { it.isNotBlank() } ?: manifest.filename}$sizePart — tap to view changelog & install."
+        }
         val posted = NotificationCenter.dispatchAlert(
             context = appCtx,
             kind = NotificationKind.APP_UPDATES,
@@ -225,6 +368,22 @@ object AppUpdateCoordinator {
                 } else {
                     prefs.saveCachedManifest(null)
                     ApkInstaller.cleanupCachedApks(appCtx)
+                    val remoteInstalledEntry = manifest.toChangelogEntry(ChangelogSource.INSTALLED_HISTORY)
+                    val remoteMatchesInstalled = remoteInstalledEntry != null && (
+                        remoteInstalledEntry.normalizedVersion == AppChangelogParser.normalizeVersion(BuildConfig.VERSION_NAME) ||
+                            (remoteInstalledEntry.versionCode != null && remoteInstalledEntry.versionCode == BuildConfig.VERSION_CODE)
+                        )
+                    val updatedHistory = if (remoteMatchesInstalled) {
+                        val merged = AppChangelogParser.mergeEntries(
+                            AppChangelogRepository.loadBundled(appCtx),
+                            prefs.loadChangelogHistory(),
+                            listOfNotNull(remoteInstalledEntry),
+                        )
+                        prefs.saveChangelogHistory(merged)
+                        merged
+                    } else {
+                        AppChangelogRepository.loadFullHistory(appCtx, prefs)
+                    }
                     _state.update {
                         it.copy(
                             status = AppUpdateStatus.UP_TO_DATE,
@@ -234,6 +393,7 @@ object AppUpdateCoordinator {
                             downloadTotalBytes = 0L,
                             lastCheckedAtMs = checkedAt,
                             errorMessage = null,
+                            changelogHistory = updatedHistory,
                         )
                     }
                 }
@@ -401,7 +561,10 @@ object AppUpdateCoordinator {
         ensureInitialized(appCtx)
         prefs.clearSession()
         ApkInstaller.cleanupCachedApks(appCtx)
-        _state.value = AppUpdateUiState()
+        _state.value = AppUpdateUiState(
+            changelogHistory = AppChangelogRepository.loadFullHistory(appCtx, prefs),
+            postUpdateNotice = prefs.loadPendingPostUpdateNotice(),
+        )
     }
 
     private fun recordPendingAndLaunch(appCtx: Context, manifest: ApkUpdateManifest, apkFile: File) {
@@ -409,6 +572,12 @@ object AppUpdateCoordinator {
             remoteUpdatedAtMs = manifest.updatedAtMs ?: 0L,
             buildTimestampMs = BuildConfig.BUILD_TIMESTAMP_MS,
             packageLastUpdateTimeMs = ApkInstaller.currentPackageLastUpdateTime(appCtx),
+            previousVersion = BuildConfig.VERSION_NAME,
+            previousVersionCode = BuildConfig.VERSION_CODE,
+            targetVersion = manifest.parsedVersion?.toString() ?: manifest.displayVersionOrRelease(),
+            targetVersionCode = manifest.parsedBuildCode,
+            releaseName = manifest.releaseName,
+            changelog = manifest.displayChanges(),
         )
         _state.update {
             it.copy(

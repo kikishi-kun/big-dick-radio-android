@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -106,6 +108,110 @@ jobs:
           echo "APP_VERSION_CODE=${APP_VERSION_CODE:-0}" >> "$GITHUB_ENV"
           echo "BUILD_TIMESTAMP_MS=${BUILD_TIMESTAMP_MS}" >> "$GITHUB_ENV"
 
+          APP_VERSION="$APP_VERSION" APP_VERSION_CODE="$APP_VERSION_CODE" python3 - <<'PY'
+          import datetime
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          version = os.environ["APP_VERSION"]
+          version_code = int(os.environ["APP_VERSION_CODE"])
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+          def run_git(*args):
+              res = subprocess.run(["git", *args], capture_output=True, text=True)
+              return res.stdout.strip() if res.returncode == 0 else ""
+
+          last_bump = run_git(
+              "log", "--grep=^chore: bump app version", "-n", "1", "--format=%H"
+          )
+          rev_range = f"{last_bump}..HEAD" if last_bump else "-n 15"
+          if last_bump:
+              raw_subjects = run_git("log", "--no-merges", "--format=%s", rev_range)
+          else:
+              raw_subjects = run_git("log", "--no-merges", "--format=%s", "-n", "15")
+
+          changes = []
+          seen = set()
+          for line in raw_subjects.splitlines():
+              msg = line.strip()
+              if not msg:
+                  continue
+              lower = msg.lower()
+              if lower.startswith("chore: bump app version") or "[skip ci]" in lower:
+                  continue
+              if msg not in seen:
+                  seen.add(msg)
+                  changes.append(msg)
+
+          if not changes:
+              changes = [f"Maintenance build v{version} (build {version_code}) with stability improvements."]
+
+          json_path = pathlib.Path("app/src/main/assets/changelog.json")
+          json_path.parent.mkdir(parents=True, exist_ok=True)
+          existing = []
+          if json_path.exists():
+              try:
+                  loaded = json.loads(json_path.read_text(encoding="utf-8"))
+                  if isinstance(loaded, list):
+                      existing = loaded
+              except Exception:
+                  existing = []
+
+          existing = [
+              e for e in existing
+              if str(e.get("version", "")).lstrip("vV") != version
+              and e.get("versionCode") != version_code
+          ]
+          new_entry = {
+              "version": version,
+              "versionCode": version_code,
+              "date": today,
+              "changes": changes,
+          }
+          updated = [new_entry] + existing[:49]
+          json_path.write_text(json.dumps(updated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+          md_lines = [
+              "# Changelog",
+              "",
+              "All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.",
+              "",
+          ]
+          for entry in updated:
+              ver = str(entry.get("version", "")).lstrip("vV")
+              code = entry.get("versionCode")
+              dt = entry.get("date")
+              header = f"## v{ver}"
+              if code:
+                  header += f" (build {code})"
+              if dt:
+                  header += f" — {dt}"
+              md_lines.append(header)
+              if entry.get("title"):
+                  md_lines.append(f"### {entry['title']}")
+              for item in entry.get("changes", []):
+                  md_lines.append(f"- {item}")
+              md_lines.append("")
+          pathlib.Path("CHANGELOG.md").write_text("\n".join(md_lines).rstrip() + "\n", encoding="utf-8")
+
+          release_lines = [
+              f"## What's New in v{version} (build {version_code})",
+              "",
+          ]
+          for item in changes:
+              release_lines.append(f"- {item}")
+          release_lines.extend([
+              "",
+              f"Built from commit `{os.environ.get('GITHUB_SHA', '')[:8]}` on {today}.",
+              "Asset: `app-latest.apk`",
+          ])
+          pathlib.Path("release-assets/release-notes.md").write_text(
+              "\n".join(release_lines) + "\n", encoding="utf-8"
+          )
+          PY
+
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "Building signed release APK..."
             printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$GITHUB_WORKSPACE/my-upload-key.jks"
@@ -148,8 +254,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet app/build.gradle.kts; then
-            git add app/build.gradle.kts
+          if ! git diff --quiet app/build.gradle.kts app/src/main/assets/changelog.json CHANGELOG.md; then
+            git add app/build.gradle.kts app/src/main/assets/changelog.json CHANGELOG.md
             git commit -m "chore: bump app version to ${APP_VERSION} (${APP_VERSION_CODE}) [skip ci]"
             git push origin "HEAD:${{ github.ref_name }}"
           fi
@@ -161,9 +267,6 @@ jobs:
         with:
           tag_name: latest
           name: Big Dick Radio v${{ env.APP_VERSION }} (build ${{ env.APP_VERSION_CODE }} · ${{ env.BUILD_VARIANT }})
-          body: |
-            Automated **${{ env.BUILD_VARIANT }}** APK **v${{ env.APP_VERSION }}** (build `${{ env.APP_VERSION_CODE }}`) built from commit `${{ github.sha }}`.
-
-            Asset: `app-latest.apk` (for private repos, download from this release or fetch via the GitHub Releases API from your backend using a read-only token).
+          body_path: release-assets/release-notes.md
           files: release-assets/app-latest.apk
           make_latest: true

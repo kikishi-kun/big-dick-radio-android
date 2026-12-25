@@ -12,7 +12,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +31,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -63,6 +70,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -76,6 +84,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -116,6 +125,7 @@ import com.example.ui.screens.RadioScreen
 import com.example.ui.screens.RumbleScreen
 import com.example.ui.screens.SettingsDialog
 import com.example.ui.screens.StatsDialog
+import com.example.ui.screens.WhatsNewDialog
 import com.example.update.ApkInstaller
 import com.example.update.AppUpdateCoordinator
 import com.example.update.AppUpdateScheduler
@@ -356,9 +366,32 @@ private fun AuthenticatedStudioApp(
     onRequestSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val soundboardState by viewModel.soundboardState.collectAsStateWithLifecycle()
-    var activeTab by remember { mutableStateOf(RoomTab.HOME) }
+    val tabs = RoomTab.entries
+    val pagerState = rememberPagerState(
+        initialPage = RoomTab.HOME.ordinal,
+        pageCount = { tabs.size },
+    )
+    val activeTab by remember {
+        derivedStateOf { tabs[pagerState.currentPage] }
+    }
+    val navigateToTab: (RoomTab) -> Unit = remember(pagerState, scope, focusManager) {
+        { tab ->
+            val targetPage = tab.ordinal
+            if (pagerState.currentPage != targetPage || pagerState.targetPage != targetPage) {
+                focusManager.clearFocus()
+                scope.launch {
+                    pagerState.animateScrollToPage(targetPage)
+                }
+            }
+        }
+    }
+    LaunchedEffect(pagerState.currentPage) {
+        focusManager.clearFocus()
+    }
     var showStats by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
@@ -416,7 +449,7 @@ private fun AuthenticatedStudioApp(
     }
 
     BackHandler(enabled = activeTab != RoomTab.HOME) {
-        activeTab = RoomTab.HOME
+        navigateToTab(RoomTab.HOME)
     }
 
     val ambientGlow by animateColorAsState(
@@ -555,11 +588,15 @@ private fun AuthenticatedStudioApp(
             },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    if (activeTab != RoomTab.RADIO && state.radioState.station != null) {
+                    AnimatedVisibility(
+                        visible = activeTab != RoomTab.RADIO && state.radioState.station != null,
+                        enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
+                    ) {
                         MiniRadioPlayerBar(
                             radioState = state.radioState,
                             onAirSeconds = state.onAirSeconds,
-                            onOpenRadio = { activeTab = RoomTab.RADIO },
+                            onOpenRadio = { navigateToTab(RoomTab.RADIO) },
                             onTogglePlay = viewModel::toggleRadioPlayPause,
                             onToggleMute = viewModel::toggleRadioMute,
                             onClose = viewModel::stopRadio,
@@ -569,13 +606,13 @@ private fun AuthenticatedStudioApp(
                         containerColor = CarbonCard,
                         tonalElevation = 0.dp,
                     ) {
-                        RoomTab.entries.forEach { tab ->
+                        tabs.forEach { tab ->
                             val selected = activeTab == tab
                             val showDot = (tab == RoomTab.RADIO && state.radioState.status == PlaybackStatus.PLAYING) ||
                                 (tab == RoomTab.LOUNGE && state.roomState.partyMode)
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { activeTab = tab },
+                                onClick = { navigateToTab(tab) },
                                 modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
                                 icon = {
                                     BadgedBox(
@@ -614,12 +651,16 @@ private fun AuthenticatedStudioApp(
                 }
             },
         ) { innerPadding ->
-            Box(
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 0,
+                key = { page -> tabs[page].name },
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
-            ) {
-                when (activeTab) {
+                    .padding(innerPadding)
+                    .testTag("main_screen_pager"),
+            ) { page ->
+                when (tabs[page]) {
                     RoomTab.HOME -> HomeScreen(
                         state = state,
                         onTogglePlayback = viewModel::toggleVideoPlayback,
@@ -630,7 +671,7 @@ private fun AuthenticatedStudioApp(
                         onPlayItem = viewModel::playQueueItem,
                         onDeleteItem = viewModel::deleteQueueItem,
                         onAddQueueItem = viewModel::addQueueItem,
-                        onOpenRadio = { activeTab = RoomTab.RADIO },
+                        onOpenRadio = { navigateToTab(RoomTab.RADIO) },
                         onResyncVideo = viewModel::resyncVideoPlayback,
                         onVideoEnded = viewModel::onStageVideoEnded,
                         soundboardState = soundboardState,
@@ -718,6 +759,17 @@ private fun AuthenticatedStudioApp(
                 onCancelDownload = viewModel::cancelUpdateDownload,
                 onDismiss = { showUpdateDialog = false },
             )
+        } else {
+            state.appUpdate.postUpdateNotice?.let { notice ->
+                WhatsNewDialog(
+                    notice = notice,
+                    onViewFullChangelog = {
+                        viewModel.dismissPostUpdateNotice()
+                        showUpdateDialog = true
+                    },
+                    onDismiss = viewModel::dismissPostUpdateNotice,
+                )
+            }
         }
         if (showNotifications) {
             NotificationsDialog(

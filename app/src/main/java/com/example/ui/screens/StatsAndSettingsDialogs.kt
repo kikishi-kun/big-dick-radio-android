@@ -27,7 +27,10 @@ import com.example.data.BackendConnectionState
 import com.example.data.CloudSqlApiClient
 import com.example.data.StudioCatalog
 import com.example.ui.StudioUiState
+import com.example.update.AppChangelogParser
 import com.example.update.AppUpdateStatus
+import com.example.update.ChangelogEntry
+import com.example.update.ChangelogSource
 import com.example.ui.theme.BeerAmber
 import com.example.ui.theme.CarbonChip
 import com.example.ui.theme.CarbonElevated
@@ -135,11 +138,25 @@ fun SettingsDialog(
     }
     val updateState = state.appUpdate
     val updateDateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+    val changelogEntries = remember(updateState.changelogHistory) {
+        updateState.changelogHistory.ifEmpty {
+            StudioCatalog.RELEASE_NOTES.map { note ->
+                ChangelogEntry(
+                    version = note.version,
+                    changes = note.changes,
+                    source = ChangelogSource.BUNDLED,
+                )
+            }
+        }
+    }
+    val normInstalled = remember(updateState.installedVersion) {
+        AppChangelogParser.normalizeVersion(updateState.installedVersion)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = CarbonElevated,
-        title = { Text("Big Dick Radio · v${StudioCatalog.APP_VERSION}", color = TextPrimary) },
+        title = { Text("Big Dick Radio · v${updateState.installedVersion}", color = TextPrimary) },
         text = {
             LazyColumn(
                 modifier = Modifier.heightIn(max = 420.dp),
@@ -196,6 +213,25 @@ fun SettingsDialog(
                                     color = TextSecondary,
                                 )
                             }
+                            if (updateState.hasUpdate) {
+                                val previewChanges = updateState.manifest?.displayChanges().orEmpty().take(2)
+                                if (previewChanges.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Upcoming changes:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StudioBlue,
+                                        )
+                                        previewChanges.forEach { change ->
+                                            Text(
+                                                text = "• $change",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = TextPrimary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             TextButton(
                                 onClick = onOpenAppUpdates,
                                 modifier = Modifier
@@ -208,7 +244,7 @@ fun SettingsDialog(
                                         AppUpdateStatus.UPDATE_AVAILABLE,
                                         AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
                                         AppUpdateStatus.DOWNLOADING,
-                                        -> "View update"
+                                        -> "View changelog & update"
                                         else -> "Check for updates"
                                     },
                                     color = updateAccent,
@@ -303,17 +339,15 @@ fun SettingsDialog(
                     }
                 }
                 item {
-                    Text("Release Notes", style = MaterialTheme.typography.labelLarge, color = EmeraldLive)
+                    Text("Changelog & Release Notes", style = MaterialTheme.typography.labelLarge, color = EmeraldLive)
                 }
-                items(StudioCatalog.RELEASE_NOTES, key = { it.version }) { note ->
-                    Surface(shape = RoundedCornerShape(12.dp), color = CarbonChip, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Version ${note.version}", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                            note.changes.forEach { change ->
-                                Text("• $change", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                            }
-                        }
-                    }
+                items(changelogEntries, key = { "${it.normalizedVersion}_${it.versionCode ?: 0}" }) { entry ->
+                    val isInstalled = entry.normalizedVersion == normInstalled ||
+                        (updateState.installedVersionCode > 0 && entry.versionCode == updateState.installedVersionCode)
+                    ChangelogEntryCard(
+                        entry = entry,
+                        isInstalled = isInstalled,
+                    )
                 }
             }
         },

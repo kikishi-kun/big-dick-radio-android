@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -203,7 +205,13 @@ fun AppUpdateDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = CarbonChip,
@@ -436,6 +444,15 @@ fun AppUpdateDialog(
                         }
                     }
                 }
+
+                if (state.changelogHistory.isNotEmpty()) {
+                    ChangelogHistoryList(
+                        entries = state.changelogHistory,
+                        installedVersion = state.installedVersion,
+                        installedVersionCode = state.installedVersionCode,
+                        sectionTitle = if (state.hasUpdate) "Installed Changelog" else "What's New & Changelog",
+                    )
+                }
             }
         },
         confirmButton = {
@@ -578,6 +595,11 @@ private fun ReleaseInfoCard(
                     color = TextSecondary,
                 )
             }
+            IncomingUpdateChangelogCard(
+                manifest = manifest,
+                accent = accent,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }
