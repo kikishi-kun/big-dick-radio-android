@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.bbcradio2.kxtmvr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 57
-    versionName = "5.7"
+    versionCode = 58
+    versionName = "5.8"
 
     val buildTimestampMs = providers.environmentVariable("BUILD_TIMESTAMP_MS")
       .map { it.toLong() }
