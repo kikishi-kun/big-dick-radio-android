@@ -27,12 +27,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,7 +65,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.R
+import com.example.audio.SoundboardCatalog
+import com.example.audio.SoundboardKind
+import com.example.audio.SoundboardPlaybackState
 import com.example.data.QueueItemEntity
 import com.example.data.RoomUser
 import com.example.data.StudioCatalog
@@ -104,9 +113,13 @@ fun HomeScreen(
     onOpenRadio: () -> Unit,
     onResyncVideo: () -> Unit = {},
     onVideoEnded: () -> Unit = {},
+    soundboardState: SoundboardPlaybackState = SoundboardPlaybackState(),
+    onTriggerBigDick: (String?) -> Unit = {},
+    onTriggerImPissed: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
+    var pickerKind by remember { mutableStateOf<SoundboardKind?>(null) }
     val current = state.currentQueueItem
     val clockText = remember(state.nowMs / 1000L) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(state.nowMs))
@@ -119,6 +132,17 @@ fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Soundboard Quick Buttons above the video player (mirrors web Going Big Dick & I'm Pissed)
+        item {
+            SoundboardBar(
+                soundboardState = soundboardState,
+                onTriggerBigDick = { onTriggerBigDick(null) },
+                onPickBigDick = { pickerKind = SoundboardKind.BIG_DICK },
+                onTriggerImPissed = { onTriggerImPissed(null) },
+                onPickImPissed = { pickerKind = SoundboardKind.IM_PISSED },
+            )
+        }
+
         // Featured Big-Screen Studio Stage
         item {
             val stageBorder = when {
@@ -531,6 +555,20 @@ fun HomeScreen(
             },
         )
     }
+
+    pickerKind?.let { kind ->
+        SoundboardTriggerPickerDialog(
+            kind = kind,
+            playingClipId = if (soundboardState.kind == kind) soundboardState.clipId else null,
+            onDismiss = { pickerKind = null },
+            onTrigger = { clipId ->
+                when (kind) {
+                    SoundboardKind.BIG_DICK -> onTriggerBigDick(clipId)
+                    SoundboardKind.IM_PISSED -> onTriggerImPissed(clipId)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -678,6 +716,256 @@ private fun AddQueueDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Uni
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun SoundboardBar(
+    soundboardState: SoundboardPlaybackState,
+    onTriggerBigDick: () -> Unit,
+    onPickBigDick: () -> Unit,
+    onTriggerImPissed: () -> Unit,
+    onPickImPissed: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("soundboard_bar"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SplitSoundboardButton(
+            emoji = "⚔️",
+            label = "Big Dick",
+            contentColor = Color(0xFF09090B),
+            gradient = Brush.horizontalGradient(
+                listOf(Color(0xFFF59E0B), Color(0xFFF97316), Color(0xFFEF4444))
+            ),
+            chevronBackground = Color(0xFFDC2626),
+            borderColor = if (soundboardState.isPlayingBigDick) Color(0xFFFCD34D) else Color(0x80FBBF24),
+            isPlaying = soundboardState.isPlayingBigDick,
+            onClick = onTriggerBigDick,
+            onOpenPicker = onPickBigDick,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("soundboard_big_dick_btn"),
+        )
+        SplitSoundboardButton(
+            emoji = "🤬",
+            label = "I'm Pissed",
+            contentColor = Color.White,
+            gradient = Brush.horizontalGradient(
+                listOf(Color(0xFFDC2626), Color(0xFFE11D48), Color(0xFFC026D3))
+            ),
+            chevronBackground = Color(0xFFA21CAF),
+            borderColor = if (soundboardState.isPlayingImPissed) Color(0xFFFDA4AF) else Color(0x80FB7185),
+            isPlaying = soundboardState.isPlayingImPissed,
+            onClick = onTriggerImPissed,
+            onOpenPicker = onPickImPissed,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("soundboard_im_pissed_btn"),
+        )
+    }
+}
+
+@Composable
+private fun SplitSoundboardButton(
+    emoji: String,
+    label: String,
+    contentColor: Color,
+    gradient: Brush,
+    chevronBackground: Color,
+    borderColor: Color,
+    isPlaying: Boolean,
+    onClick: () -> Unit,
+    onOpenPicker: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(50)
+    Surface(
+        modifier = modifier.height(38.dp),
+        shape = shape,
+        color = Color.Transparent,
+        border = BorderStroke(if (isPlaying) 2.dp else 1.dp, borderColor),
+    ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .background(gradient)
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isPlaying) {
+                    Icon(
+                        imageVector = Icons.Rounded.VolumeUp,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Text(text = emoji, fontSize = 14.sp)
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(34.dp)
+                    .fillMaxSize()
+                    .background(chevronBackground)
+                    .clickable(onClick = onOpenPicker),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Pick $label clip",
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoundboardTriggerPickerDialog(
+    kind: SoundboardKind,
+    playingClipId: String?,
+    onDismiss: () -> Unit,
+    onTrigger: (String?) -> Unit,
+) {
+    val isBigDick = kind == SoundboardKind.BIG_DICK
+    val clips = remember(kind) { SoundboardCatalog.clipsFor(kind) }
+    val accent = if (isBigDick) Color(0xFFFBBF24) else Color(0xFFFB7185)
+    val accentBg = if (isBigDick) Color(0x26F59E0B) else Color(0x26E11D48)
+    val title = if (isBigDick) "⚔️ Going Big Dick — ${clips.size} Triggers" else "🤬 I'm Pissed — ${clips.size} Triggers"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CarbonElevated,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Plays live on both screens.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                clips.forEach { clip ->
+                    val isPlaying = playingClipId == clip.id
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onTrigger(clip.id) },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isPlaying) accentBg else CarbonChip,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isPlaying) accent else CarbonBorder,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(accentBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isPlaying) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VolumeUp,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                } else {
+                                    Text(text = clip.emoji, fontSize = 14.sp)
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = clip.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isPlaying) accent else TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "“${clip.quote}”",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onTrigger(null) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isBigDick) Color(0xFFF97316) else Color(0xFFE11D48),
+                    contentColor = if (isBigDick) Color(0xFF09090B) else Color.White,
+                ),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Random", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
 }

@@ -357,6 +357,7 @@ private fun AuthenticatedStudioApp(
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val soundboardState by viewModel.soundboardState.collectAsStateWithLifecycle()
     var activeTab by remember { mutableStateOf(RoomTab.HOME) }
     var showStats by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
@@ -632,6 +633,9 @@ private fun AuthenticatedStudioApp(
                         onOpenRadio = { activeTab = RoomTab.RADIO },
                         onResyncVideo = viewModel::resyncVideoPlayback,
                         onVideoEnded = viewModel::onStageVideoEnded,
+                        soundboardState = soundboardState,
+                        onTriggerBigDick = viewModel::triggerBigDick,
+                        onTriggerImPissed = viewModel::triggerImPissed,
                     )
                     RoomTab.RADIO -> RadioScreen(
                         state = state,

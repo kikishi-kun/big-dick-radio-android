@@ -8,6 +8,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.audio.PlaybackStatus
 import com.example.audio.RadioAudioPlayer
 import com.example.audio.RadioPlayerState
+import com.example.audio.SoundboardCatalog
+import com.example.audio.SoundboardClip
+import com.example.audio.SoundboardKind
+import com.example.audio.SoundboardPlaybackState
+import com.example.audio.SoundboardPlayer
 import com.example.auth.AuthenticatedUser
 import com.example.auth.getFreshFirebaseIdToken
 import com.example.data.ActivitySessionEntity
@@ -225,6 +230,11 @@ class StudioViewModel(
 ) : AndroidViewModel(application) {
     private val repository = StudioRepository(StudioDatabase.getInstance(application).studioDao())
     private val radioPlayer = RadioAudioPlayer()
+    private val soundboardPlayer = SoundboardPlayer(application)
+    val soundboardState: StateFlow<SoundboardPlaybackState> = soundboardPlayer.state
+    private val seenSoundboardIds = LinkedHashSet<String>()
+    private var lastBigDickClipId: String? = null
+    private var lastImPissedClipId: String? = null
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -499,6 +509,7 @@ class StudioViewModel(
         super.onCleared()
         disconnectWebSocket()
         radioPlayer.release()
+        soundboardPlayer.release()
     }
 
     fun clearToast() {
@@ -905,15 +916,29 @@ class StudioViewModel(
                 }
                 "big_dick" -> {
                     val payload = json.optJSONObject("payload")
+                    val eventId = payload?.optString("id").orEmpty()
+                    if (eventId.isNotBlank() && !markSoundboardSeen(eventId)) return
+                    val clip = SoundboardCatalog.findClip(
+                        SoundboardKind.BIG_DICK,
+                        payload?.optString("clipId"),
+                    )
+                    lastBigDickClipId = clip.id
+                    soundboardPlayer.play(clip)
                     val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
                     val note = payload?.optString("note").orEmpty()
-                    val body = if (note.isNotBlank()) "$who: $note" else "$who triggered a soundboard clip"
+                    val isOwn = payload?.optString("userId") == remoteUserId
+                    val body = if (note.isNotBlank()) "$who: $note" else "$who · “${clip.quote}”"
+                    _toast.value = if (isOwn) {
+                        "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+                    } else {
+                        "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
+                    }
                     dispatchRoomAlert(
                         kind = NotificationKind.SOUNDBOARD_ALERTS,
                         title = "Soundboard alert",
                         body = body,
-                        dedupKey = "soundboard:${payload?.optString("id") ?: System.currentTimeMillis() / 3000L}",
-                        isOwnAction = payload?.optString("userId") == remoteUserId,
+                        dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
+                        isOwnAction = isOwn,
                     )
                 }
                 "room:broadcast" -> {
@@ -930,17 +955,44 @@ class StudioViewModel(
                             repository.updateRoomState { it.copy(ffxivMode = enabled) }
                         }
                         "im_pissed" -> {
+                            val eventId = payload?.optString("id").orEmpty()
+                            if (eventId.isNotBlank() && !markSoundboardSeen(eventId)) return
+                            val clip = SoundboardCatalog.findClip(
+                                SoundboardKind.IM_PISSED,
+                                payload?.optString("clipId"),
+                            )
+                            lastImPissedClipId = clip.id
+                            soundboardPlayer.play(clip)
                             val who = payload?.optString("displayName").orEmpty().ifBlank { "Room member" }
-                            _toast.value = "😡 $who is pissed!"
+                            val isOwn = payload?.optString("userId") == remoteUserId
+                            _toast.value = if (isOwn) {
+                                "${clip.emoji} I'M PISSED! · “${clip.quote}”"
+                            } else {
+                                "${clip.emoji} $who is PISSED! · “${clip.quote}”"
+                            }
                         }
                         "big_dick" -> {
+                            val eventId = payload?.optString("id").orEmpty()
+                            if (eventId.isNotBlank() && !markSoundboardSeen(eventId)) return
+                            val clip = SoundboardCatalog.findClip(
+                                SoundboardKind.BIG_DICK,
+                                payload?.optString("clipId"),
+                            )
+                            lastBigDickClipId = clip.id
+                            soundboardPlayer.play(clip)
                             val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
+                            val isOwn = payload?.optString("userId") == remoteUserId
+                            _toast.value = if (isOwn) {
+                                "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+                            } else {
+                                "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
+                            }
                             dispatchRoomAlert(
                                 kind = NotificationKind.SOUNDBOARD_ALERTS,
                                 title = "Soundboard alert",
-                                body = "$who triggered $event",
-                                dedupKey = "soundboard:${payload?.optString("id") ?: System.currentTimeMillis() / 3000L}",
-                                isOwnAction = payload?.optString("userId") == remoteUserId,
+                                body = "$who · “${clip.quote}”",
+                                dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
+                                isOwnAction = isOwn,
                             )
                         }
                         "notifications" -> {
@@ -1251,6 +1303,71 @@ class StudioViewModel(
                 payload = JSONObject().put("enabled", nextOn),
             )
         }
+    }
+
+    private fun markSoundboardSeen(id: String): Boolean {
+        synchronized(seenSoundboardIds) {
+            if (!seenSoundboardIds.add(id)) return false
+            if (seenSoundboardIds.size > 100) {
+                val first = seenSoundboardIds.iterator().next()
+                seenSoundboardIds.remove(first)
+            }
+            return true
+        }
+    }
+
+    fun triggerBigDick(clipId: String? = null) {
+        if (!hasAuthorizedSession()) return
+        val clip = if (!clipId.isNullOrBlank()) {
+            SoundboardCatalog.findClip(SoundboardKind.BIG_DICK, clipId)
+        } else {
+            SoundboardCatalog.pickNextClip(SoundboardKind.BIG_DICK, lastBigDickClipId)
+        }
+        lastBigDickClipId = clip.id
+        val eventId = "${System.currentTimeMillis()}-${(100000..999999).random()}"
+        markSoundboardSeen(eventId)
+        soundboardPlayer.play(clip)
+        _toast.value = "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+
+        val me = uiState.value.activeUser
+        val payload = JSONObject()
+            .put("id", eventId)
+            .put("clipId", clip.id)
+            .put("userId", remoteUserId ?: me.id)
+            .put("displayName", uiState.value.displayNameOf(me))
+            .put("context", "radio")
+            .put("note", JSONObject.NULL)
+            .put("at", System.currentTimeMillis())
+        CloudSqlApiClient.sendWsBigDick(activeWebSocket, payload)
+    }
+
+    fun triggerImPissed(clipId: String? = null) {
+        if (!hasAuthorizedSession()) return
+        val clip = if (!clipId.isNullOrBlank()) {
+            SoundboardCatalog.findClip(SoundboardKind.IM_PISSED, clipId)
+        } else {
+            SoundboardCatalog.pickNextClip(SoundboardKind.IM_PISSED, lastImPissedClipId)
+        }
+        lastImPissedClipId = clip.id
+        val eventId = "${System.currentTimeMillis()}-${(100000..999999).random()}"
+        markSoundboardSeen(eventId)
+        soundboardPlayer.play(clip)
+        _toast.value = "${clip.emoji} I'M PISSED! · “${clip.quote}”"
+
+        val me = uiState.value.activeUser
+        val payload = JSONObject()
+            .put("id", eventId)
+            .put("clipId", clip.id)
+            .put("userId", remoteUserId ?: me.id)
+            .put("displayName", uiState.value.displayNameOf(me))
+            .put("context", "radio")
+            .put("at", System.currentTimeMillis())
+        CloudSqlApiClient.sendWsBroadcast(
+            activeWebSocket,
+            channel = "im_pissed",
+            event = "im_pissed",
+            payload = payload,
+        )
     }
 
     fun setQueueSort(mode: QueueSortMode) {

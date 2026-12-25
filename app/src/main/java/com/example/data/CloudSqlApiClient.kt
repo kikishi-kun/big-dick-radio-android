@@ -889,6 +889,19 @@ object CloudSqlApiClient {
         return ws.send(frame)
     }
 
+    fun sendWsBigDick(
+        webSocket: WebSocket?,
+        payload: JSONObject,
+    ): Boolean {
+        val ws = webSocket ?: return false
+        val frame = JSONObject()
+            .put("type", "big_dick")
+            .put("payload", payload)
+            .toString()
+        if (frame.toByteArray(Charsets.UTF_8).size > MAX_WS_RELAY_BYTES) return false
+        return ws.send(frame)
+    }
+
     // Generic parameterized DB query & RPC endpoints
     suspend fun dbQuery(
         table: String,
