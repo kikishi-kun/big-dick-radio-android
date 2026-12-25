@@ -75,6 +75,13 @@ enum class NotificationKind(
         emoji = "🔊",
         defaultEnabled = false,
     ),
+    APP_UPDATES(
+        id = "app_updates",
+        title = "App updates",
+        subtitle = "New Big Dick Radio APK builds ready to install",
+        emoji = "⬆️",
+        defaultEnabled = true,
+    ),
 }
 
 data class NotificationSettings(
@@ -179,31 +186,36 @@ class NotificationAntiSpamGuard {
                 return AntiSpamDecision.Suppress("Quiet hours active")
             }
 
-            val window = sentWindowByKind.getOrPut(kind) { ArrayDeque() }
-            while (window.isNotEmpty() && nowMs - window.first() > ONE_HOUR_MS) {
-                window.removeFirst()
-            }
-            if (window.size >= settings.maxPerHourPerKind) {
-                return AntiSpamDecision.Suppress("Hourly cap (${settings.maxPerHourPerKind}/hr)")
-            }
+            if (kind != NotificationKind.APP_UPDATES) {
+                val window = sentWindowByKind.getOrPut(kind) { ArrayDeque() }
+                while (window.isNotEmpty() && nowMs - window.first() > ONE_HOUR_MS) {
+                    window.removeFirst()
+                }
+                if (window.size >= settings.maxPerHourPerKind) {
+                    return AntiSpamDecision.Suppress("Hourly cap (${settings.maxPerHourPerKind}/hr)")
+                }
 
-            val kindCooldownMs = if (kind == NotificationKind.SOUNDBOARD_ALERTS) {
-                maxOf(settings.cooldownSeconds * 1000L, SOUNDBOARD_MIN_COOLDOWN_MS)
-            } else {
-                settings.cooldownSeconds * 1000L
-            }
-            val lastKind = lastSentByKind[kind] ?: 0L
-            if (nowMs - lastKind < kindCooldownMs) {
-                val nextBurst = (burstCountByKind[kind] ?: 1) + 1
-                burstCountByKind[kind] = nextBurst
-                return AntiSpamDecision.Suppress("Cooldown active (${nextBurst} queued)")
-            }
+                val kindCooldownMs = if (kind == NotificationKind.SOUNDBOARD_ALERTS) {
+                    maxOf(settings.cooldownSeconds * 1000L, SOUNDBOARD_MIN_COOLDOWN_MS)
+                } else {
+                    settings.cooldownSeconds * 1000L
+                }
+                val lastKind = lastSentByKind[kind] ?: 0L
+                if (nowMs - lastKind < kindCooldownMs) {
+                    val nextBurst = (burstCountByKind[kind] ?: 1) + 1
+                    burstCountByKind[kind] = nextBurst
+                    return AntiSpamDecision.Suppress("Cooldown active (${nextBurst} queued)")
+                }
 
-            if (nowMs - lastGlobalSentMs < GLOBAL_MIN_GAP_MS) {
-                return AntiSpamDecision.Suppress("Global anti-spam gap")
+                if (nowMs - lastGlobalSentMs < GLOBAL_MIN_GAP_MS) {
+                    return AntiSpamDecision.Suppress("Global anti-spam gap")
+                }
             }
         }
 
+        if (kind == NotificationKind.APP_UPDATES) {
+            return AntiSpamDecision.Allow(burstCount = 1)
+        }
         val burst = burstCountByKind[kind] ?: 1
         burstCountByKind[kind] = 1
         lastSentByKind[kind] = nowMs

@@ -38,6 +38,9 @@ import com.example.notifications.NotificationKind
 import com.example.notifications.NotificationLogEntry
 import com.example.notifications.NotificationSettings
 import com.example.notifications.RoomNotificationManager
+import com.example.update.AppUpdateCoordinator
+import com.example.update.AppUpdateScheduler
+import com.example.update.AppUpdateUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -133,6 +136,7 @@ data class StudioUiState(
     val notificationInbox: List<NotificationLogEntry> = emptyList(),
     val backgroundSyncStatus: BackgroundSyncStatus = BackgroundSyncStatus(),
     val activeUserIdVerified: String? = null,
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
     val unreadNotificationCount: Int
         get() = notificationInbox.count { !it.isRead }
@@ -262,6 +266,7 @@ class StudioViewModel(
     private val _notificationSettings = NotificationCenter.settings
     private val _notificationInbox = NotificationCenter.inbox
     private val _backgroundSyncStatus = NotificationCenter.backgroundStatus
+    private val _appUpdate = AppUpdateCoordinator.state
 
     companion object {
         fun provideFactory(
@@ -295,8 +300,9 @@ class StudioViewModel(
         repository.rumbleMatches,
         radioPlayer.state,
         _queueSort,
-    ) { sessions, matches, radio, sort ->
-        ExtraBundle(sessions, matches, radio, sort)
+        _appUpdate,
+    ) { sessions, matches, radio, sort, appUpdate ->
+        ExtraBundle(sessions, matches, radio, sort, appUpdate)
     }
 
     private val ephemeralFlow = combine(
@@ -361,6 +367,7 @@ class StudioViewModel(
             notificationInbox = notif.inbox,
             backgroundSyncStatus = notif.bgStatus,
             activeUserIdVerified = notif.verifiedId,
+            appUpdate = extra.appUpdate,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioUiState())
 
@@ -371,9 +378,14 @@ class StudioViewModel(
             NotificationCenter.ensureInitialized(application)
             NotificationCenter.setApprovedFirebaseUid(application, authorizedUser.uid)
             NotificationCenter.saveRemoteUserId(application, initialRemoteMe.userId)
+            AppUpdateCoordinator.ensureInitialized(application)
+            AppUpdateScheduler.schedulePeriodic(application)
             BackgroundSyncController.sync(application, allowStartService = true)
             NotificationCenter.registerSavedFcmTokenIfNeeded(application)
             BackgroundSyncController.refreshFcmToken(application)
+            viewModelScope.launch {
+                AppUpdateCoordinator.checkForUpdates(application, force = false, allowNotification = true)
+            }
             viewModelScope.launch {
                 discoverBackendSpec()
                 val synced = syncSnapshotFromBackend(showToast = false)
@@ -429,12 +441,46 @@ class StudioViewModel(
 
     fun onAppResumed() {
         if (!hasAuthorizedSession()) return
+        AppUpdateCoordinator.onInstallPermissionCheck(getApplication())
+        viewModelScope.launch {
+            AppUpdateCoordinator.checkForUpdates(getApplication(), force = false, allowNotification = true)
+        }
         viewModelScope.launch {
             syncSnapshotFromBackend(showToast = false)
             if (activeWebSocket == null && !sessionRevoked) {
                 connectWebSocket()
             }
         }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = true) {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            AppUpdateCoordinator.checkForUpdates(
+                context = getApplication(),
+                force = manual,
+                allowNotification = !manual,
+            )
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        if (!hasAuthorizedSession()) return
+        AppUpdateCoordinator.startDownloadAndInstall(getApplication())
+    }
+
+    fun installDownloadedUpdate() {
+        if (!hasAuthorizedSession()) return
+        AppUpdateCoordinator.installDownloadedApk(getApplication())
+    }
+
+    fun cancelUpdateDownload() {
+        AppUpdateCoordinator.cancelDownload(getApplication())
+    }
+
+    fun onInstallPermissionReturned() {
+        if (!hasAuthorizedSession()) return
+        AppUpdateCoordinator.onInstallPermissionCheck(getApplication())
     }
 
     override fun onCleared() {
@@ -590,6 +636,8 @@ class StudioViewModel(
         _showAuthPrompt.value = false
         NotificationCenter.resetSession(getApplication(), clearInbox = true)
         BackgroundSyncController.stopAll(getApplication())
+        AppUpdateScheduler.cancel(getApplication())
+        AppUpdateCoordinator.resetSession(getApplication())
         cleanupScope.launch {
             withContextNonCancellable {
                 repository.clearAllLocalData()
@@ -1698,6 +1746,7 @@ class StudioViewModel(
         val matches: List<RumbleMatchEntity>,
         val radio: RadioPlayerState,
         val sort: QueueSortMode,
+        val appUpdate: AppUpdateUiState,
     )
 
     private data class EphemeralBundle(

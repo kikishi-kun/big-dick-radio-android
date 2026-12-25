@@ -16,6 +16,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.example.auth.isValidGoogleUser
 import com.example.data.CloudSqlApiClient
+import com.example.update.AppUpdateScheduler
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.messaging.FirebaseMessaging
@@ -46,8 +47,15 @@ object BackgroundSyncController {
         NotificationCenter.ensureInitialized(appCtx)
         val settings = NotificationCenter.settings.value
 
-        if (!isSignedInAndApproved(appCtx) || !CloudSqlApiClient.isConfigured || !settings.masterEnabled || !settings.backgroundEnabled) {
+        if (!isSignedInAndApproved(appCtx)) {
             stopAll(appCtx)
+            return
+        }
+
+        AppUpdateScheduler.schedulePeriodic(appCtx)
+
+        if (!CloudSqlApiClient.isConfigured || !settings.masterEnabled || !settings.backgroundEnabled) {
+            stopRoomSyncOnly(appCtx)
             return
         }
 
@@ -132,7 +140,7 @@ object BackgroundSyncController {
         runCatching { context.applicationContext.stopService(intent) }
     }
 
-    fun stopAll(context: Context) {
+    private fun stopRoomSyncOnly(context: Context) {
         val appCtx = context.applicationContext
         stopServiceOnly(appCtx)
         runCatching {
@@ -143,6 +151,12 @@ object BackgroundSyncController {
             mode = BackgroundMonitorMode.STOPPED,
             detail = "Background alerts paused",
         )
+    }
+
+    fun stopAll(context: Context) {
+        val appCtx = context.applicationContext
+        stopRoomSyncOnly(appCtx)
+        AppUpdateScheduler.cancel(appCtx)
     }
 
     fun refreshFcmToken(context: Context) {

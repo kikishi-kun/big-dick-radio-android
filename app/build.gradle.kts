@@ -16,8 +16,14 @@ android {
     applicationId = "com.aistudio.bbcradio2.kxtmvr"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 56
+    versionName = "5.6"
+
+    val buildTimestampMs = providers.environmentVariable("BUILD_TIMESTAMP_MS")
+      .map { it.toLong() }
+      .orElse(System.currentTimeMillis())
+      .get()
+    buildConfigField("long", "BUILD_TIMESTAMP_MS", "${buildTimestampMs}L")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Application
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,7 +14,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,22 +65,19 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -108,6 +105,8 @@ import com.example.ui.StudioViewModel
 import com.example.ui.components.BeerCheerDialog
 import com.example.ui.components.MiniRadioPlayerBar
 import com.example.ui.components.ReactionBurstOverlay
+import com.example.ui.screens.AppUpdateDialog
+import com.example.ui.screens.AppUpdateHeaderTitle
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IncognitoSignInScreen
@@ -117,6 +116,10 @@ import com.example.ui.screens.RadioScreen
 import com.example.ui.screens.RumbleScreen
 import com.example.ui.screens.SettingsDialog
 import com.example.ui.screens.StatsDialog
+import com.example.update.ApkInstaller
+import com.example.update.AppUpdateCoordinator
+import com.example.update.AppUpdateScheduler
+import com.example.update.AppUpdateStatus
 import com.example.ui.theme.BbcRadio2Theme
 import com.example.ui.theme.BeerAmber
 import com.example.ui.theme.CarbonCanvas
@@ -152,8 +155,13 @@ enum class RoomTab(
 }
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_OPEN_UPDATE_DIALOG = "open_update_dialog"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleUpdateIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -162,6 +170,19 @@ class MainActivity : ComponentActivity() {
             BbcRadio2Theme {
                 AppEntry()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleUpdateIntent(intent)
+    }
+
+    private fun handleUpdateIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE_DIALOG, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_UPDATE_DIALOG)
+            AppUpdateCoordinator.requestOpenUpdateDialog()
         }
     }
 }
@@ -180,6 +201,8 @@ private fun AppEntry() {
             verifyingUid = null
             NotificationCenter.resetSession(context, clearInbox = true)
             BackgroundSyncController.stopAll(context)
+            AppUpdateScheduler.cancel(context)
+            AppUpdateCoordinator.resetSession(context)
             scope.launch {
                 withContext(NonCancellable + Dispatchers.IO) {
                     runCatching {
@@ -240,6 +263,8 @@ private fun AppEntry() {
                         verifyingUid = null
                         NotificationCenter.resetSession(context, clearInbox = true)
                         BackgroundSyncController.stopAll(context)
+                        AppUpdateScheduler.cancel(context)
+                        AppUpdateCoordinator.resetSession(context)
                         scope.launch {
                             withContext(NonCancellable + Dispatchers.IO) {
                                 runCatching {
@@ -336,6 +361,23 @@ private fun AuthenticatedStudioApp(
     var showStats by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    val openUpdateTrigger by AppUpdateCoordinator.openDialogTrigger.collectAsStateWithLifecycle()
+    var lastHandledUpdateTrigger by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(openUpdateTrigger) {
+        if (openUpdateTrigger > lastHandledUpdateTrigger) {
+            lastHandledUpdateTrigger = openUpdateTrigger
+            showUpdateDialog = true
+            if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
+                viewModel.checkForAppUpdates(manual = true)
+            }
+        }
+    }
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onInstallPermissionReturned()
+    }
     var hasNotifPermission by remember {
         mutableStateOf(RoomNotificationManager.hasNotificationPermission(context))
     }
@@ -408,27 +450,15 @@ private fun AuthenticatedStudioApp(
                         titleContentColor = TextPrimary,
                     ),
                     title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Image(
-                                painter = painterResource(R.drawable.app_icon_rooster),
-                                contentDescription = "Big Dick Radio app icon",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp)),
-                            )
-                            Text(
-                                text = "Big Dick Radio",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
+                        AppUpdateHeaderTitle(
+                            updateState = state.appUpdate,
+                            onClick = {
+                                showUpdateDialog = true
+                                if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
+                                    viewModel.checkForAppUpdates(manual = true)
+                                }
+                            },
+                        )
                     },
                     actions = {
                         val backend = state.backendStatus
@@ -666,6 +696,26 @@ private fun AuthenticatedStudioApp(
                     onRequestSignOut()
                 },
                 onDismiss = { showSettings = false },
+                onOpenAppUpdates = {
+                    showSettings = false
+                    showUpdateDialog = true
+                    if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
+                        viewModel.checkForAppUpdates(manual = true)
+                    }
+                },
+            )
+        }
+        if (showUpdateDialog) {
+            AppUpdateDialog(
+                state = state.appUpdate,
+                onCheckAgain = { viewModel.checkForAppUpdates(manual = true) },
+                onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+                onInstallNow = viewModel::installDownloadedUpdate,
+                onOpenInstallSettings = {
+                    unknownSourcesLauncher.launch(ApkInstaller.buildUnknownSourcesSettingsIntent(context))
+                },
+                onCancelDownload = viewModel::cancelUpdateDownload,
+                onDismiss = { showUpdateDialog = false },
             )
         }
         if (showNotifications) {

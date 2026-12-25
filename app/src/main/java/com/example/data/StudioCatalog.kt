@@ -92,7 +92,8 @@ data class StoreDealSnapshot(
 data class ReleaseNoteEntry(val version: String, val changes: List<String>)
 
 object StudioCatalog {
-    const val APP_VERSION = "5.6"
+    val APP_VERSION: String
+        get() = com.example.BuildConfig.VERSION_NAME
     const val REQUIRED_SLEEP_MINUTES = 480
     const val WATER_DAILY_GOAL = 8
     const val MIN_TOP_REACTIONS = 10

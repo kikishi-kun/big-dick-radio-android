@@ -62,6 +62,7 @@ class StudioFirebaseMessagingService : FirebaseMessagingService() {
             key.contains("rumble") || key.contains("duel") -> NotificationKind.DUEL_AND_RUMBLE
             key.contains("rec") || key.contains("pic") || key.contains("photo") -> NotificationKind.PICTURES_AND_RECS
             key.contains("sound") || key.contains("big_dick") -> NotificationKind.SOUNDBOARD_ALERTS
+            key.contains("update") || key.contains("apk") -> NotificationKind.APP_UPDATES
             else -> NotificationKind.STATUS_CHANGES
         }
     }

@@ -16,6 +16,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -26,6 +27,7 @@ import com.example.data.BackendConnectionState
 import com.example.data.CloudSqlApiClient
 import com.example.data.StudioCatalog
 import com.example.ui.StudioUiState
+import com.example.update.AppUpdateStatus
 import com.example.ui.theme.BeerAmber
 import com.example.ui.theme.CarbonChip
 import com.example.ui.theme.CarbonElevated
@@ -34,6 +36,9 @@ import com.example.ui.theme.LiveRed
 import com.example.ui.theme.StudioBlue
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun StatsDialog(state: StudioUiState, onDismiss: () -> Unit) {
@@ -119,6 +124,7 @@ fun SettingsDialog(
     onGoogleAuthError: (String) -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenAppUpdates: () -> Unit = {},
 ) {
     val backend = state.backendStatus
     val statusColor = when (backend.state) {
@@ -127,6 +133,8 @@ fun SettingsDialog(
         BackendConnectionState.ERROR -> LiveRed
         else -> BeerAmber
     }
+    val updateState = state.appUpdate
+    val updateDateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -137,6 +145,78 @@ fun SettingsDialog(
                 modifier = Modifier.heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                item {
+                    val updateAccent = when (updateState.status) {
+                        AppUpdateStatus.UPDATE_AVAILABLE,
+                        AppUpdateStatus.DOWNLOADING,
+                        -> StudioBlue
+                        AppUpdateStatus.READY_TO_INSTALL,
+                        AppUpdateStatus.UP_TO_DATE,
+                        -> EmeraldLive
+                        AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> BeerAmber
+                        AppUpdateStatus.ERROR -> LiveRed
+                        else -> StudioBlue
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CarbonChip,
+                        border = BorderStroke(1.dp, updateAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("App Updates", style = MaterialTheme.typography.labelLarge, color = updateAccent)
+                            Text(
+                                text = "Installed: v${updateState.installedVersion} (build ${updateState.installedVersionCode})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                            )
+                            val updateLine = when (updateState.status) {
+                                AppUpdateStatus.CHECKING -> "Checking for new APK builds…"
+                                AppUpdateStatus.UP_TO_DATE -> "Up to date"
+                                AppUpdateStatus.UPDATE_AVAILABLE ->
+                                    "Update available: ${updateState.manifest?.displayVersionOrRelease() ?: "New build"}"
+                                AppUpdateStatus.DOWNLOADING -> "Downloading update…"
+                                AppUpdateStatus.READY_TO_INSTALL -> "Update downloaded and ready to install"
+                                AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> "Allow unknown app installs to continue"
+                                AppUpdateStatus.ERROR -> updateState.errorMessage ?: "Update check failed"
+                                AppUpdateStatus.IDLE -> "Checks automatically for new builds"
+                            }
+                            Text(
+                                text = updateLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = updateAccent,
+                            )
+                            updateState.lastCheckedAtMs?.let { checkedAt ->
+                                Text(
+                                    text = "Last checked: ${updateDateFmt.format(Date(checkedAt))}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                )
+                            }
+                            TextButton(
+                                onClick = onOpenAppUpdates,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_check_updates_button"),
+                            ) {
+                                Text(
+                                    text = when (updateState.status) {
+                                        AppUpdateStatus.READY_TO_INSTALL -> "Install update"
+                                        AppUpdateStatus.UPDATE_AVAILABLE,
+                                        AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
+                                        AppUpdateStatus.DOWNLOADING,
+                                        -> "View update"
+                                        else -> "Check for updates"
+                                    },
+                                    color = updateAccent,
+                                )
+                            }
+                        }
+                    }
+                }
                 item {
                     Text("Cloud SQL Backend & Google Sign-In", style = MaterialTheme.typography.labelLarge, color = StudioBlue)
                 }

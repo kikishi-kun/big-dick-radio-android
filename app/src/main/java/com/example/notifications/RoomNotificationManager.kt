@@ -19,6 +19,7 @@ import com.example.R
 object RoomNotificationManager {
     const val CHANNEL_ROOM_ALERTS = "bbc_radio2_room_alerts"
     const val CHANNEL_SOUNDBOARD = "bbc_radio2_soundboard_alerts"
+    const val CHANNEL_APP_UPDATES = "bbc_radio2_app_updates"
     const val CHANNEL_BACKGROUND_SERVICE = "bbc_radio2_background_sync"
     const val SERVICE_NOTIFICATION_ID = 9001
 
@@ -39,6 +40,13 @@ object RoomNotificationManager {
         ).apply {
             description = "Optional alerts for room soundboard cues (off by default)"
         }
+        val updatesChannel = NotificationChannel(
+            CHANNEL_APP_UPDATES,
+            "App Updates",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Alerts when a new Big Dick Radio APK build is ready to download and install"
+        }
         val serviceChannel = NotificationChannel(
             CHANNEL_BACKGROUND_SERVICE,
             "Background Room Connection",
@@ -52,6 +60,7 @@ object RoomNotificationManager {
         }
         manager.createNotificationChannel(roomChannel)
         manager.createNotificationChannel(soundboardChannel)
+        manager.createNotificationChannel(updatesChannel)
         manager.createNotificationChannel(serviceChannel)
     }
 
@@ -118,18 +127,22 @@ object RoomNotificationManager {
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (kind == NotificationKind.APP_UPDATES) {
+                putExtra(MainActivity.EXTRA_OPEN_UPDATE_DIALOG, true)
+            }
         }
+        val requestCode = if (kind == NotificationKind.APP_UPDATES) 2000 + kind.ordinal else kind.ordinal
         val pendingIntent = PendingIntent.getActivity(
             context,
-            kind.ordinal,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val channelId = if (kind == NotificationKind.SOUNDBOARD_ALERTS) {
-            CHANNEL_SOUNDBOARD
-        } else {
-            CHANNEL_ROOM_ALERTS
+        val channelId = when (kind) {
+            NotificationKind.SOUNDBOARD_ALERTS -> CHANNEL_SOUNDBOARD
+            NotificationKind.APP_UPDATES -> CHANNEL_APP_UPDATES
+            else -> CHANNEL_ROOM_ALERTS
         }
 
         val finalBody = if (bundleBursts && burstCount > 1) {
@@ -138,7 +151,7 @@ object RoomNotificationManager {
             body
         }
 
-        val notificationId = if (bundleBursts) {
+        val notificationId = if (bundleBursts || kind == NotificationKind.APP_UPDATES) {
             1000 + kind.ordinal
         } else {
             (System.currentTimeMillis() and 0xFFFFFFL).toInt()
