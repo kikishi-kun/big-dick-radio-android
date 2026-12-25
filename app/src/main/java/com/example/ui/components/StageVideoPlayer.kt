@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -95,20 +96,65 @@ object VideoSourceParser {
         RegexOption.IGNORE_CASE,
     )
 
-    fun parse(rawUrl: String): ParsedVideoSource {
+    const val DEFAULT_APP_PACKAGE = "com.aistudio.bbcradio2.kxtmvr"
+
+    private fun buildAppOrigin(appPackageName: String): String {
+        val cleanPackage = appPackageName.trim().lowercase().ifBlank { DEFAULT_APP_PACKAGE }
+        return "https://$cleanPackage"
+    }
+
+    private fun encodeUrlParam(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8")
+
+    fun shouldAllowInlineNavigation(
+        targetUrl: String,
+        isMainFrame: Boolean,
+        sourceType: VideoSourceType,
+        allowedHost: String = "",
+    ): Boolean {
+        val parsedTarget = runCatching { java.net.URI(targetUrl) }.getOrNull() ?: return false
+        val scheme = parsedTarget.scheme.orEmpty().lowercase()
+        if (scheme != "https" && scheme != "http") return false
+        val host = parsedTarget.host.orEmpty().lowercase()
+        val path = parsedTarget.path.orEmpty().lowercase()
+
+        if (!isMainFrame) {
+            return true
+        }
+
+        return when (sourceType) {
+            VideoSourceType.YOUTUBE -> {
+                (host == "www.youtube.com" || host == "youtube.com" ||
+                    host == "www.youtube-nocookie.com" || host == "youtube-nocookie.com") &&
+                    path.startsWith("/embed/")
+            }
+            VideoSourceType.VIMEO -> host == "player.vimeo.com"
+            VideoSourceType.TWITCH -> host == "player.twitch.tv"
+            VideoSourceType.DAILYMOTION -> {
+                (host == "www.dailymotion.com" || host == "dailymotion.com") &&
+                    path.startsWith("/embed/")
+            }
+            VideoSourceType.DIRECT_VIDEO -> false
+            VideoSourceType.WEB -> allowedHost.isNotBlank() && host == allowedHost.lowercase()
+        }
+    }
+
+    fun parse(rawUrl: String, appPackageName: String = DEFAULT_APP_PACKAGE): ParsedVideoSource {
         val url = rawUrl.trim()
         val isHttp = url.startsWith("https://", ignoreCase = true) ||
             url.startsWith("http://", ignoreCase = true)
         if (!isHttp) {
-            return ParsedVideoSource(VideoSourceType.WEB, url, null, "https://localhost")
+            return ParsedVideoSource(VideoSourceType.WEB, url, null, buildAppOrigin(appPackageName))
         }
 
         youtubeRegex.find(url)?.groupValues?.getOrNull(1)?.let { id ->
+            val appOrigin = buildAppOrigin(appPackageName)
+            val encodedOrigin = encodeUrlParam(appOrigin)
             return ParsedVideoSource(
                 type = VideoSourceType.YOUTUBE,
                 originalUrl = url,
-                embedUrl = "https://www.youtube.com/embed/$id?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1&origin=https%3A%2F%2Fwww.youtube.com",
-                baseOrigin = "https://www.youtube.com",
+                embedUrl = "https://www.youtube.com/embed/$id?autoplay=1&playsinline=1&controls=1&fs=1&rel=0&enablejsapi=1&origin=$encodedOrigin&widget_referrer=$encodedOrigin",
+                baseOrigin = "$appOrigin/",
                 videoId = id,
             )
         }
@@ -190,6 +236,7 @@ object VideoSourceParser {
         val safeStart = startSeconds.coerceAtLeast(0L)
         if (safeStart <= 2L) return base
         return when (source.type) {
+            VideoSourceType.YOUTUBE -> "$base&start=$safeStart"
             VideoSourceType.VIMEO -> "$base#t=${safeStart}s"
             VideoSourceType.TWITCH -> if (base.contains("video=")) "$base&time=${formatTwitchTime(safeStart)}" else base
             VideoSourceType.DAILYMOTION -> "$base&start=$safeStart"
@@ -227,6 +274,7 @@ object VideoSourceParser {
                       var pageLoadMs = Date.now();
                       var player = null;
                       var didInitialSync = false;
+                      var hasError = false;
 
                       function notifyMuted(muted) {
                         if (window.AndroidPlayerBridge && typeof window.AndroidPlayerBridge.onAutoplayMuted === 'function') {
@@ -246,9 +294,10 @@ object VideoSourceParser {
                       }
 
                       function ensurePlaying() {
-                        if (!player || typeof player.playVideo !== 'function') return;
+                        if (hasError || !player || typeof player.playVideo !== 'function') return;
                         try { player.playVideo(); } catch (e) {}
                         setTimeout(function() {
+                          if (hasError) return;
                           try {
                             var st = typeof player.getPlayerState === 'function' ? player.getPlayerState() : -1;
                             if (st !== 1 && st !== 3 && st !== 0) {
@@ -271,7 +320,7 @@ object VideoSourceParser {
                       };
 
                       window.__studioSyncTime = function(targetSec) {
-                        if (!player || typeof player.getCurrentTime !== 'function') return;
+                        if (hasError || !player || typeof player.getCurrentTime !== 'function') return;
                         try {
                           var dur = typeof player.getDuration === 'function' ? player.getDuration() : 0;
                           if (dur > 0 && targetSec >= dur - 3) return;
@@ -307,6 +356,7 @@ object VideoSourceParser {
                               },
                               onStateChange: function(event) {
                                 if (event.data === 1) {
+                                  hasError = false;
                                   try {
                                     if (typeof event.target.isMuted === 'function' && !event.target.isMuted()) {
                                       notifyMuted(false);
@@ -315,6 +365,9 @@ object VideoSourceParser {
                                 } else if (event.data === 0) {
                                   notifyEnded();
                                 }
+                              },
+                              onError: function() {
+                                hasError = true;
                               }
                             }
                           });
@@ -469,7 +522,7 @@ fun StageVideoPlayer(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val parsed = remember(url) { VideoSourceParser.parse(url) }
+    val parsed = remember(url, context.packageName) { VideoSourceParser.parse(url, context.packageName) }
     val latestOnVideoEnded by rememberUpdatedState(onVideoEnded)
     var isMutedByAutoplay by remember(playbackKey) { mutableStateOf(false) }
 
@@ -514,6 +567,8 @@ fun StageVideoPlayer(
     val parsedHost = remember(parsed.originalUrl) {
         runCatching { Uri.parse(parsed.originalUrl).host.orEmpty().lowercase() }.getOrDefault("")
     }
+    val latestParsedType by rememberUpdatedState(parsed.type)
+    val latestParsedHost by rememberUpdatedState(parsedHost)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val jsBridge = remember(mainHandler) {
         StagePlayerJsBridge(
@@ -533,25 +588,25 @@ fun StageVideoPlayer(
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
+            runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) }
             addJavascriptInterface(jsBridge, "AndroidPlayerBridge")
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val target = request?.url ?: return false
-                    val host = target.host.orEmpty().lowercase()
-                    val allowInline = host.contains("youtube-nocookie.com") ||
-                        host.contains("youtube.com") ||
-                        host.contains("youtu.be") ||
-                        host.contains("googlevideo.com") ||
-                        host.contains("vimeo.com") ||
-                        host.contains("twitch.tv") ||
-                        host.contains("dailymotion.com") ||
-                        (parsedHost.isNotBlank() && host == parsedHost)
+                    val allowInline = VideoSourceParser.shouldAllowInlineNavigation(
+                        targetUrl = target.toString(),
+                        isMainFrame = request.isForMainFrame,
+                        sourceType = latestParsedType,
+                        allowedHost = latestParsedHost,
+                    )
                     if (!allowInline) {
                         runCatching {
                             context.startActivity(Intent(Intent.ACTION_VIEW, target))

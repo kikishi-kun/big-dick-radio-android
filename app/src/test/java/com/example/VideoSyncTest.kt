@@ -186,22 +186,69 @@ class VideoSyncTest {
 
     @Test
     fun videoSourceParser_buildsAutoplayAndSyncHtml() {
-        val yt = VideoSourceParser.parse("https://youtu.be/4xDzrJKXOOY")
+        val yt = VideoSourceParser.parse("https://youtu.be/4xDzrJKXOOY", "com.example.radio")
         assertEquals(VideoSourceType.YOUTUBE, yt.type)
+        assertEquals("https://com.example.radio/", yt.baseOrigin)
         assertTrue(yt.embedUrl!!.contains("autoplay=1"))
         assertTrue(yt.embedUrl!!.contains("playsinline=1"))
+        assertTrue(yt.embedUrl!!.contains("controls=1"))
+        assertTrue(yt.embedUrl!!.contains("fs=1"))
         assertTrue(yt.embedUrl!!.contains("enablejsapi=1"))
+        assertTrue(yt.embedUrl!!.contains("origin=https%3A%2F%2Fcom.example.radio"))
+        assertTrue(yt.embedUrl!!.contains("widget_referrer=https%3A%2F%2Fcom.example.radio"))
+        assertFalse(yt.embedUrl!!.contains("origin=https%3A%2F%2Fwww.youtube.com"))
+        assertTrue(VideoSourceParser.buildTimedEmbedUrl(yt, 75L).contains("&start=75"))
 
         val html = VideoSourceParser.buildEmbedHtml(yt, startSeconds = 75L)
         assertTrue(html.contains("var initialStartSec = 75;"))
         assertTrue(html.contains("window.__studioSyncTime"))
         assertTrue(html.contains("window.__studioUnmute"))
         assertTrue(html.contains("https://www.youtube.com/iframe_api"))
+        assertTrue(html.contains("strict-origin-when-cross-origin"))
 
         val vimeo = VideoSourceParser.parse("https://vimeo.com/123456789")
         assertTrue(VideoSourceParser.buildTimedEmbedUrl(vimeo, 35L).endsWith("#t=35s"))
 
         val twitch = VideoSourceParser.parse("https://www.twitch.tv/videos/987654321")
         assertTrue(VideoSourceParser.buildTimedEmbedUrl(twitch, 3665L).contains("&time=1h1m5s"))
+    }
+
+    @Test
+    fun shouldAllowInlineNavigation_blocksYouTubeWatchPagesInMainFrame() {
+        assertTrue(
+            VideoSourceParser.shouldAllowInlineNavigation(
+                targetUrl = "https://www.youtube.com/embed/4xDzrJKXOOY?autoplay=1",
+                isMainFrame = true,
+                sourceType = VideoSourceType.YOUTUBE,
+            ),
+        )
+        assertTrue(
+            VideoSourceParser.shouldAllowInlineNavigation(
+                targetUrl = "https://www.youtube.com/watch?v=4xDzrJKXOOY",
+                isMainFrame = false,
+                sourceType = VideoSourceType.YOUTUBE,
+            ),
+        )
+        assertFalse(
+            VideoSourceParser.shouldAllowInlineNavigation(
+                targetUrl = "https://www.youtube.com/watch?v=4xDzrJKXOOY",
+                isMainFrame = true,
+                sourceType = VideoSourceType.YOUTUBE,
+            ),
+        )
+        assertFalse(
+            VideoSourceParser.shouldAllowInlineNavigation(
+                targetUrl = "https://m.youtube.com/watch?v=4xDzrJKXOOY",
+                isMainFrame = true,
+                sourceType = VideoSourceType.YOUTUBE,
+            ),
+        )
+        assertFalse(
+            VideoSourceParser.shouldAllowInlineNavigation(
+                targetUrl = "https://youtu.be/4xDzrJKXOOY",
+                isMainFrame = true,
+                sourceType = VideoSourceType.YOUTUBE,
+            ),
+        )
     }
 }
