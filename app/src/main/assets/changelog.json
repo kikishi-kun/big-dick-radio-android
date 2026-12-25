@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.11",
+    "versionCode": 61,
+    "date": "2026-12-25",
+    "changes": [
+      "feat: add swipeable navigation and automated changelog generation"
+    ]
+  },
+  {
     "version": "5.10",
     "versionCode": 60,
     "date": "2026-12-25",

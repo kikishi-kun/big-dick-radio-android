@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.11 (build 61) — 2026-12-25
+- feat: add swipeable navigation and automated changelog generation
+
 ## v5.10 (build 60) — 2026-12-25
 ### Swipe Navigation & Always-On Changelog
 - Swipe left and right to switch smoothly between Home, Radio, Chat, Lounge, and Rumble screens.
