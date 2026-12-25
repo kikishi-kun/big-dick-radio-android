@@ -917,29 +917,30 @@ class StudioViewModel(
                 "big_dick" -> {
                     val payload = json.optJSONObject("payload")
                     val eventId = payload?.optString("id").orEmpty()
-                    if (eventId.isNotBlank() && !markSoundboardSeen(eventId)) return
-                    val clip = SoundboardCatalog.findClip(
-                        SoundboardKind.BIG_DICK,
-                        payload?.optString("clipId"),
-                    )
-                    lastBigDickClipId = clip.id
-                    soundboardPlayer.play(clip)
-                    val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
-                    val note = payload?.optString("note").orEmpty()
-                    val isOwn = payload?.optString("userId") == remoteUserId
-                    val body = if (note.isNotBlank()) "$who: $note" else "$who · “${clip.quote}”"
-                    _toast.value = if (isOwn) {
-                        "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
-                    } else {
-                        "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
+                    if (eventId.isBlank() || markSoundboardSeen(eventId)) {
+                        val clip = SoundboardCatalog.findClip(
+                            SoundboardKind.BIG_DICK,
+                            payload?.optString("clipId"),
+                        )
+                        lastBigDickClipId = clip.id
+                        soundboardPlayer.play(clip)
+                        val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
+                        val note = payload?.optString("note").orEmpty()
+                        val isOwn = payload?.optString("userId") == remoteUserId
+                        val body = if (note.isNotBlank()) "$who: $note" else "$who · “${clip.quote}”"
+                        _toast.value = if (isOwn) {
+                            "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+                        } else {
+                            "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
+                        }
+                        dispatchRoomAlert(
+                            kind = NotificationKind.SOUNDBOARD_ALERTS,
+                            title = "Soundboard alert",
+                            body = body,
+                            dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
+                            isOwnAction = isOwn,
+                        )
                     }
-                    dispatchRoomAlert(
-                        kind = NotificationKind.SOUNDBOARD_ALERTS,
-                        title = "Soundboard alert",
-                        body = body,
-                        dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
-                        isOwnAction = isOwn,
-                    )
                 }
                 "room:broadcast" -> {
                     val channel = json.optString("channel")
@@ -956,44 +957,46 @@ class StudioViewModel(
                         }
                         "im_pissed" -> {
                             val eventId = payload?.optString("id").orEmpty()
-                            if (eventId.isNotBlank() && !markSoundboardSeen(eventId)) return
-                            val clip = SoundboardCatalog.findClip(
-                                SoundboardKind.IM_PISSED,
-                                payload?.optString("clipId"),
-                            )
-                            lastImPissedClipId = clip.id
-                            soundboardPlayer.play(clip)
-                            val who = payload?.optString("displayName").orEmpty().ifBlank { "Room member" }
-                            val isOwn = payload?.optString("userId") == remoteUserId
-                            _toast.value = if (isOwn) {
-                                "${clip.emoji} I'M PISSED! · “${clip.quote}”"
-                            } else {
-                                "${clip.emoji} $who is PISSED! · “${clip.quote}”"
+                            if (eventId.isBlank() || markSoundboardSeen(eventId)) {
+                                val clip = SoundboardCatalog.findClip(
+                                    SoundboardKind.IM_PISSED,
+                                    payload?.optString("clipId"),
+                                )
+                                lastImPissedClipId = clip.id
+                                soundboardPlayer.play(clip)
+                                val who = payload?.optString("displayName").orEmpty().ifBlank { "Room member" }
+                                val isOwn = payload?.optString("userId") == remoteUserId
+                                _toast.value = if (isOwn) {
+                                    "${clip.emoji} I'M PISSED! · “${clip.quote}”"
+                                } else {
+                                    "${clip.emoji} $who is PISSED! · “${clip.quote}”"
+                                }
                             }
                         }
                         "big_dick" -> {
                             val eventId = payload?.optString("id").orEmpty()
-                            if (eventId.isNotBlank() && !markSoundboardSeen(eventId)) return
-                            val clip = SoundboardCatalog.findClip(
-                                SoundboardKind.BIG_DICK,
-                                payload?.optString("clipId"),
-                            )
-                            lastBigDickClipId = clip.id
-                            soundboardPlayer.play(clip)
-                            val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
-                            val isOwn = payload?.optString("userId") == remoteUserId
-                            _toast.value = if (isOwn) {
-                                "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
-                            } else {
-                                "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
+                            if (eventId.isBlank() || markSoundboardSeen(eventId)) {
+                                val clip = SoundboardCatalog.findClip(
+                                    SoundboardKind.BIG_DICK,
+                                    payload?.optString("clipId"),
+                                )
+                                lastBigDickClipId = clip.id
+                                soundboardPlayer.play(clip)
+                                val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
+                                val isOwn = payload?.optString("userId") == remoteUserId
+                                _toast.value = if (isOwn) {
+                                    "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+                                } else {
+                                    "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
+                                }
+                                dispatchRoomAlert(
+                                    kind = NotificationKind.SOUNDBOARD_ALERTS,
+                                    title = "Soundboard alert",
+                                    body = "$who · “${clip.quote}”",
+                                    dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
+                                    isOwnAction = isOwn,
+                                )
                             }
-                            dispatchRoomAlert(
-                                kind = NotificationKind.SOUNDBOARD_ALERTS,
-                                title = "Soundboard alert",
-                                body = "$who · “${clip.quote}”",
-                                dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
-                                isOwnAction = isOwn,
-                            )
                         }
                         "notifications" -> {
                             val title = payload?.optString("title").orEmpty().ifBlank { "Room update" }
