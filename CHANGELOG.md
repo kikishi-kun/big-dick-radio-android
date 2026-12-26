@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.17 (build 67) — 2026-12-26
+- feat: add picture-in-picture support for video player
+
 ## v5.16 (build 66) — 2026-12-26
 - feat(status): add Discord-style status bar, picker, and status manager
 

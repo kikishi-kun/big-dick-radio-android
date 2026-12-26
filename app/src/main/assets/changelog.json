@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.17",
+    "versionCode": 67,
+    "date": "2026-12-26",
+    "changes": [
+      "feat: add picture-in-picture support for video player"
+    ]
+  },
+  {
     "version": "5.16",
     "versionCode": 66,
     "date": "2026-12-26",
