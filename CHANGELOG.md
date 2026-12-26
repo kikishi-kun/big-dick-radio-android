@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.12 (build 62) — 2026-12-26
+- Add YouTube search omnibar with autocomplete previews and FM radio auto-stop
+
 ## v5.11 (build 61) — 2026-12-25
 - feat: add swipeable navigation and automated changelog generation
 
