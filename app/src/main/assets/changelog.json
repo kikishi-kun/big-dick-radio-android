@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.18",
+    "versionCode": 68,
+    "date": "2026-12-26",
+    "changes": [
+      "feat(cuntybets): replace Radio Rumble with CuntyBets live football betting"
+    ]
+  },
+  {
     "version": "5.17",
     "versionCode": 67,
     "date": "2026-12-26",

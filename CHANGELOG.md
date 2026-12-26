@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.18 (build 68) — 2026-12-26
+- feat(cuntybets): replace Radio Rumble with CuntyBets live football betting
+
 ## v5.17 (build 67) — 2026-12-26
 - feat: add picture-in-picture support for video player
 
