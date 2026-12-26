@@ -4,7 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.IBinder
+import android.os.Bundle
 import android.util.Base64
 import android.util.Log
 import com.example.data.SupabaseConfig
@@ -188,7 +188,7 @@ object SupabaseAuthManager {
                 codeChallenge = challenge,
             )
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(authorizeUrl)).apply {
-                putExtra(EXTRA_CUSTOM_TABS_SESSION, null as IBinder?)
+                putExtras(Bundle().apply { putBinder(EXTRA_CUSTOM_TABS_SESSION, null) })
                 putExtra(EXTRA_CUSTOM_TABS_TOOLBAR_COLOR, DARK_TOOLBAR_COLOR)
                 putExtra(EXTRA_CUSTOM_TABS_TITLE_VISIBILITY, 1)
                 if (context !is Activity) {

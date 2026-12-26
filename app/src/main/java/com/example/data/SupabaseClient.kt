@@ -99,7 +99,7 @@ class HttpAuthException(
 ) : IllegalStateException(message)
 
 /**
- * Direct Supabase client using PostgREST (`/rest/v1/*`) and PostgreSQL RPCs (`/rest/v1/rpc/*`).
+ * Direct Supabase client using PostgREST (`/rest/v1/...`) and PostgreSQL RPCs (`/rest/v1/rpc/...`).
  * Sends `apikey: <publishableKey>` and `Authorization: Bearer <Supabase user JWT>` on every call.
  * All access is gated server-side by PostgreSQL RLS (`public.is_approved()`).
  */
