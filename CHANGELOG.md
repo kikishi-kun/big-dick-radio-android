@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.14 (build 64) — 2026-12-26
+- chore(security): harden .gitignore, sanitize .env.example, scrub test PII, remove CI log
+
 ## v5.13 (build 63) — 2026-12-26
 - Return insertedRaw from SupabaseClient.addQueueItem runApi lambda
 - Fix KDoc nested comment in SupabaseClient and Custom Tabs session binder extra

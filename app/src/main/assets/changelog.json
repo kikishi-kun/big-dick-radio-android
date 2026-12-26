@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.14",
+    "versionCode": 64,
+    "date": "2026-12-26",
+    "changes": [
+      "chore(security): harden .gitignore, sanitize .env.example, scrub test PII, remove CI log"
+    ]
+  },
+  {
     "version": "5.13",
     "versionCode": 63,
     "date": "2026-12-26",
