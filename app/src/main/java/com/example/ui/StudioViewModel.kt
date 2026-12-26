@@ -16,6 +16,10 @@ import com.example.audio.SoundboardPlayer
 import com.example.auth.AuthenticatedUser
 import com.example.auth.SupabaseAuthManager
 import com.example.data.ActivitySessionEntity
+import com.example.data.AiDoomClient
+import com.example.data.AiDoomEngine
+import com.example.data.AiDoomItem
+import com.example.data.AiDoomUiState
 import com.example.data.BackendConnectionState
 import com.example.data.BackendStatus
 import com.example.data.BetPick
@@ -137,6 +141,7 @@ data class StudioUiState(
     val customStations: List<CustomStationEntity> = emptyList(),
     val activitySessions: List<ActivitySessionEntity> = emptyList(),
     val cuntyBets: CuntyBetsUiState = CuntyBetsUiState(),
+    val aiDoom: AiDoomUiState = AiDoomUiState(),
     val profileIdToUser: Map<String, RoomUser> = emptyMap(),
     val radioState: RadioPlayerState = RadioPlayerState(),
     val onAirSeconds: Long = 0L,
@@ -310,6 +315,8 @@ class StudioViewModel(
     private var cuntyBetsLoadedOnce = false
     private var cuntyBetsRefreshJob: Job? = null
     private var settledCuntyBetIds: MutableSet<String>? = null
+    private val _aiDoom = MutableStateFlow(AiDoomUiState())
+    private var aiDoomLoadedOnce = false
     private var activeRealtime: SupabaseRealtimeSession? = null
     private var reconnectJob: Job? = null
     private var restPollJob: Job? = null
@@ -403,8 +410,9 @@ class StudioViewModel(
         _roomStatusesSynced,
         _activityStats,
         _myRemoteUserId,
-    ) { statuses, synced, stats, myRemoteId ->
-        StatusCatalogBundle(statuses, synced, stats, myRemoteId)
+        _aiDoom,
+    ) { statuses, synced, stats, myRemoteId, aiDoom ->
+        StatusCatalogBundle(statuses, synced, stats, myRemoteId, aiDoom)
     }
 
     private val notifBundleFlow = combine(
@@ -445,6 +453,7 @@ class StudioViewModel(
             customStations = persisted.custom,
             activitySessions = extra.sessions,
             cuntyBets = extra.cuntyBets,
+            aiDoom = notif.statusCatalog.aiDoom,
             profileIdToUser = overlays.profileIdToUser,
             radioState = extra.radio,
             onAirSeconds = eph.onAir,
@@ -549,6 +558,10 @@ class StudioViewModel(
                 val cuntyInterval = if (_cuntyBets.value.liveMatchCount > 0) 45 else 120
                 if (tickCount % cuntyInterval == 0 && hasAuthorizedSession()) {
                     refreshCuntyBets(force = false)
+                }
+                // Periodic hourly AI World Domination refresh
+                if (tickCount % 3600 == 0 && hasAuthorizedSession()) {
+                    refreshAiDoom(force = false)
                 }
                 // Periodic foreground APK update check every 5 minutes
                 if (tickCount % 300 == 0 && hasAuthorizedSession()) {
@@ -759,6 +772,8 @@ class StudioViewModel(
         cuntyBetsLoadedOnce = false
         settledCuntyBetIds = null
         _cuntyBets.value = CuntyBetsUiState()
+        aiDoomLoadedOnce = false
+        _aiDoom.value = AiDoomUiState()
         _profileIdToUser.value = emptyMap()
         radioPlayer.stop()
         lastRestSyncOk = false
@@ -2705,6 +2720,72 @@ class StudioViewModel(
         _toast.value = "Flexed slip in Room Chat!"
     }
 
+    // AI World Domination (Global hourly AI bad news briefing)
+    fun ensureAiDoomFresh() {
+        if (!hasAuthorizedSession()) return
+        val last = _aiDoom.value.lastLoadedAtMs
+        val now = System.currentTimeMillis()
+        if (!aiDoomLoadedOnce || last == null || now - last > AiDoomEngine.REFRESH_INTERVAL_MS) {
+            refreshAiDoom(force = false)
+        }
+    }
+
+    fun refreshAiDoom(force: Boolean = false) {
+        if (!hasAuthorizedSession()) return
+        val hadPayload = _aiDoom.value.payload != null
+        _aiDoom.update {
+            it.copy(
+                isLoading = !hadPayload,
+                isRefreshing = hadPayload || force,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            AiDoomClient.fetchHourlyFeed(getApplication(), force = force).fold(
+                onSuccess = { payload ->
+                    aiDoomLoadedOnce = true
+                    _aiDoom.update {
+                        it.copy(
+                            payload = payload,
+                            isLoading = false,
+                            isRefreshing = false,
+                            error = null,
+                            lastLoadedAtMs = System.currentTimeMillis(),
+                        )
+                    }
+                    if (force) {
+                        _toast.value = "Global AI scan updated (${payload.items.size} headlines)"
+                    }
+                },
+                onFailure = { err ->
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                        return@fold
+                    }
+                    val message = err.message?.takeIf { it.isNotBlank() }
+                        ?: "Could not refresh AI World Domination feed."
+                    _aiDoom.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            error = message,
+                        )
+                    }
+                    if (force) {
+                        _toast.value = message
+                    }
+                },
+            )
+        }
+    }
+
+    fun shareAiDoomToChat(item: AiDoomItem) {
+        requireVerifiedUser() ?: return
+        val body = AiDoomEngine.buildShareToChatMessage(item)
+        sendChatMessage(body)
+        _toast.value = "Shared to Live Chat"
+    }
+
     private data class PersistedBundle(
         val room: RoomStateEntity,
         val queue: List<QueueItemEntity>,
@@ -2742,6 +2823,7 @@ class StudioViewModel(
         val synced: Boolean,
         val stats: List<RemoteActivityStat>,
         val myRemoteUserId: String?,
+        val aiDoom: AiDoomUiState,
     )
 
     private data class NotifCoreBundle(

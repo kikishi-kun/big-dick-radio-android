@@ -52,12 +52,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Celebration
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CrisisAlert
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.CrisisAlert
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Notifications
@@ -134,6 +136,7 @@ import com.example.ui.components.OmnibarSearchOverlay
 import com.example.ui.components.ReactionBurstOverlay
 import com.example.ui.components.StageVideoPlayer
 import com.example.ui.components.StatusManagerSheet
+import com.example.ui.screens.AiWorldDominationScreen
 import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.AppUpdateHeaderTitle
 import com.example.ui.screens.ChatScreen
@@ -181,6 +184,7 @@ enum class RoomTab(
     CHAT("Chat", Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline),
     LOUNGE("Lounge", Icons.Rounded.Celebration, Icons.Outlined.Celebration),
     CUNTYBETS("Bets", Icons.Rounded.MonetizationOn, Icons.Outlined.MonetizationOn),
+    AI_DOOM("AI Doom", Icons.Rounded.CrisisAlert, Icons.Outlined.CrisisAlert),
 }
 
 class MainActivity : ComponentActivity() {
@@ -536,8 +540,10 @@ private fun AuthenticatedStudioApp(
         focusManager.clearFocus()
     }
     LaunchedEffect(activeTab) {
-        if (activeTab == RoomTab.CUNTYBETS) {
-            viewModel.ensureCuntyBetsFresh()
+        when (activeTab) {
+            RoomTab.CUNTYBETS -> viewModel.ensureCuntyBetsFresh()
+            RoomTab.AI_DOOM -> viewModel.ensureAiDoomFresh()
+            else -> Unit
         }
     }
     var showStats by remember { mutableStateOf(false) }
@@ -848,7 +854,8 @@ private fun AuthenticatedStudioApp(
                             val selected = activeTab == tab
                             val showDot = (tab == RoomTab.RADIO && state.radioState.status == PlaybackStatus.PLAYING) ||
                                 (tab == RoomTab.LOUNGE && state.roomState.partyMode) ||
-                                (tab == RoomTab.CUNTYBETS && state.cuntyBets.liveMatchCount > 0)
+                                (tab == RoomTab.CUNTYBETS && state.cuntyBets.liveMatchCount > 0) ||
+                                (tab == RoomTab.AI_DOOM && (state.aiDoom.payload?.threat?.level ?: 4) <= 2)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { navigateToTab(tab) },
@@ -859,7 +866,7 @@ private fun AuthenticatedStudioApp(
                                             if (showDot) {
                                                 Badge(
                                                     containerColor = when (tab) {
-                                                        RoomTab.RADIO, RoomTab.CUNTYBETS -> LiveRed
+                                                        RoomTab.RADIO, RoomTab.CUNTYBETS, RoomTab.AI_DOOM -> LiveRed
                                                         else -> PartyMagenta
                                                     },
                                                     modifier = Modifier.size(8.dp),
@@ -878,11 +885,13 @@ private fun AuthenticatedStudioApp(
                                         text = tab.label,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = when (tab) {
-                                        RoomTab.RADIO -> LiveRed
+                                        RoomTab.RADIO, RoomTab.AI_DOOM -> LiveRed
                                         RoomTab.CUNTYBETS -> BeerAmber
                                         else -> StudioBlue
                                     },
@@ -960,6 +969,11 @@ private fun AuthenticatedStudioApp(
                         onClaimBailout = viewModel::claimCuntyBailout,
                         onPostShout = viewModel::postCuntyShout,
                         onShareSlipToChat = viewModel::shareCuntyBetToChat,
+                    )
+                    RoomTab.AI_DOOM -> AiWorldDominationScreen(
+                        state = state,
+                        onRefresh = { force -> viewModel.refreshAiDoom(force = force) },
+                        onShareToChat = viewModel::shareAiDoomToChat,
                     )
                 }
             }

@@ -60,6 +60,11 @@ object OmnibarSearchEngine {
             "CuntyBets · Live Football & Radio Coins",
             "cuntybets bet bets betting soccer football liga portugal brasileirao champions league odds radio coins saltybet",
         ),
+        OmnibarTabTarget(
+            "ai_doom",
+            "AI World Domination",
+            "ai doom world domination bad news deepfake layoffs scams global hourly",
+        ),
     )
 
     fun normalizeQuery(raw: String): String =
