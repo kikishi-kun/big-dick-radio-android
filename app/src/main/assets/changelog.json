@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.21",
+    "versionCode": 71,
+    "date": "2026-12-26",
+    "changes": [
+      "feat(ai-doom): add AI World Domination section"
+    ]
+  },
+  {
     "version": "5.20",
     "versionCode": 70,
     "date": "2026-12-26",

@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.21 (build 71) — 2026-12-26
+- feat(ai-doom): add AI World Domination section
+
 ## v5.20 (build 70) — 2026-12-26
 - feat(soundboard): add Good Morning Howard Stern soundboard
 
