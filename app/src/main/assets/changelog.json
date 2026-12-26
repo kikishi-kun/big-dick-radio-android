@@ -1,5 +1,16 @@
 [
   {
+    "version": "5.13",
+    "versionCode": 63,
+    "date": "2026-12-26",
+    "changes": [
+      "Return insertedRaw from SupabaseClient.addQueueItem runApi lambda",
+      "Fix KDoc nested comment in SupabaseClient and Custom Tabs session binder extra",
+      "Remove leftover google-services Gradle plugin declaration",
+      "Migrate Android app directly to Supabase Auth, PostgREST, Realtime, and synced Radio Web URL"
+    ]
+  },
+  {
     "version": "5.12",
     "versionCode": 62,
     "date": "2026-12-26",

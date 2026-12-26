@@ -2,6 +2,12 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.13 (build 63) — 2026-12-26
+- Return insertedRaw from SupabaseClient.addQueueItem runApi lambda
+- Fix KDoc nested comment in SupabaseClient and Custom Tabs session binder extra
+- Remove leftover google-services Gradle plugin declaration
+- Migrate Android app directly to Supabase Auth, PostgREST, Realtime, and synced Radio Web URL
+
 ## v5.12 (build 62) — 2026-12-26
 - Add YouTube search omnibar with autocomplete previews and FM radio auto-stop
 
