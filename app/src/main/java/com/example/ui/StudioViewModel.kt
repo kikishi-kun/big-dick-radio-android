@@ -22,6 +22,7 @@ import com.example.data.ChatMessageEntity
 import com.example.data.CloudSqlApiClient
 import com.example.data.CustomStationEntity
 import com.example.data.HttpAuthException
+import com.example.data.OmnibarSearchEngine
 import com.example.data.QueueItemEntity
 import com.example.data.RadioCategory
 import com.example.data.RadioGenre
@@ -36,6 +37,7 @@ import com.example.data.RumbleMatchEntity
 import com.example.data.StudioCatalog
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
+import com.example.data.YouTubeSearchVideo
 import com.example.notifications.BackgroundSyncController
 import com.example.notifications.BackgroundSyncStatus
 import com.example.notifications.NotificationCenter
@@ -55,6 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -62,6 +65,15 @@ import kotlinx.coroutines.launch
 import okhttp3.WebSocket
 import org.json.JSONObject
 import kotlin.random.Random
+
+data class OmnibarSearchState(
+    val query: String = "",
+    val isLoading: Boolean = false,
+    val suggestions: List<String> = emptyList(),
+    val videos: List<YouTubeSearchVideo> = emptyList(),
+    val queuedVideoIds: Set<String> = emptySet(),
+    val error: String? = null,
+)
 
 enum class QueueSortMode(val label: String) {
     TOP("Top"),
@@ -275,6 +287,9 @@ class StudioViewModel(
         )
     )
     private val _showAuthPrompt = MutableStateFlow(false)
+    private val _omnibarState = MutableStateFlow(OmnibarSearchState())
+    val omnibarState: StateFlow<OmnibarSearchState> = _omnibarState.asStateFlow()
+    private var omnibarSearchJob: Job? = null
     private val _notificationSettings = NotificationCenter.settings
     private val _notificationInbox = NotificationCenter.inbox
     private val _backgroundSyncStatus = NotificationCenter.backgroundStatus
@@ -893,6 +908,8 @@ class StudioViewModel(
                 }
                 "pong", "ack", "auth_ok" -> Unit
                 "room:invalidate",
+                "video:playing",
+                "radio:state",
                 "queue:play",
                 "queue:next",
                 "queue:update",
@@ -1513,6 +1530,148 @@ class StudioViewModel(
             repository.addQueueItem(cleanTitle, cleanUrl, me.id)
             _toast.value = "Added to queue"
             pushIfSignedIn { CloudSqlApiClient.addQueueItem(cleanTitle, cleanUrl) }
+        }
+    }
+
+    private fun stopFmRadioForVideoIfNeeded(): Boolean {
+        val wasActive = isRadioOn() || radioPlayer.state.value.station != null || lastRemoteRadioStationId != null
+        if (!wasActive) return false
+        lastRemoteRadioStationId = null
+        userStoppedRadioStationId = null
+        _onAirSeconds.value = 0L
+        radioPlayer.stop()
+        pushIfSignedIn { CloudSqlApiClient.setSharedRadioStation(null) }
+        return true
+    }
+
+    fun updateOmnibarQuery(raw: String, immediate: Boolean = false) {
+        omnibarSearchJob?.cancel()
+        val trimmed = raw.trim()
+        if (!hasAuthorizedSession() || trimmed.length < 2 || OmnibarSearchEngine.detectMediaLink(trimmed) != null) {
+            _omnibarState.update {
+                it.copy(
+                    query = raw,
+                    isLoading = false,
+                    suggestions = emptyList(),
+                    videos = emptyList(),
+                    error = null,
+                )
+            }
+            return
+        }
+        _omnibarState.update { it.copy(query = raw, error = null) }
+        omnibarSearchJob = viewModelScope.launch {
+            if (!immediate) {
+                delay(260L)
+            }
+            if (_omnibarState.value.query.trim() != trimmed) return@launch
+            _omnibarState.update { it.copy(isLoading = true, error = null) }
+            CloudSqlApiClient.searchYouTube(trimmed, limit = 6, suggestLimit = 5)
+                .onSuccess { result ->
+                    if (_omnibarState.value.query.trim() != trimmed) return@onSuccess
+                    _omnibarState.update {
+                        it.copy(
+                            isLoading = false,
+                            suggestions = result.suggestions,
+                            videos = result.videos,
+                            error = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                        return@onFailure
+                    }
+                    if (_omnibarState.value.query.trim() != trimmed) return@onFailure
+                    _omnibarState.update {
+                        it.copy(
+                            isLoading = false,
+                            error = "Couldn't reach YouTube search right now.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun clearOmnibar() {
+        omnibarSearchJob?.cancel()
+        omnibarSearchJob = null
+        _omnibarState.value = OmnibarSearchState()
+    }
+
+    fun playOrQueueFromOmnibar(
+        title: String,
+        url: String,
+        thumbnailUrl: String? = null,
+        videoId: String? = null,
+        playNow: Boolean,
+    ) {
+        val me = requireVerifiedUser() ?: return
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        viewModelScope.launch {
+            var resolvedTitle = title.trim()
+            if (resolvedTitle.isBlank()) {
+                val meta = CloudSqlApiClient.fetchLinkMeta(cleanUrl).getOrNull()
+                resolvedTitle = meta?.optString("title")?.takeIf { it.isNotBlank() && it != "null" }
+                    ?: OmnibarSearchEngine.detectMediaLink(cleanUrl)?.fallbackTitle
+                    ?: cleanUrl
+            }
+            if (playNow) {
+                val stoppedRadio = stopFmRadioForVideoIfNeeded()
+                userPausedPlaybackKey = null
+                lastAutoAdvancedRemoteId = null
+                val item = repository.addQueueItemAndPlay(resolvedTitle, cleanUrl, me.id)
+                val now = System.currentTimeMillis()
+                val optimisticKey = "|${item.url}|$now"
+                lastRemotePlaybackKey = optimisticKey
+                _videoSync.update { cur ->
+                    VideoPlaybackSync(
+                        playbackKey = optimisticKey,
+                        remoteQueueId = null,
+                        url = item.url,
+                        startedAtMs = now,
+                        explicitPositionSec = 0L,
+                        isRemotelyActive = true,
+                        syncRevision = cur.syncRevision + 1L,
+                    )
+                }
+                _isVideoPlaying.value = true
+                _toast.value = if (stoppedRadio) {
+                    "Now playing on both screens — FM radio stopped"
+                } else {
+                    "Now playing on both screens"
+                }
+                CloudSqlApiClient.addQueueItem(
+                    title = resolvedTitle,
+                    url = cleanUrl,
+                    playNow = true,
+                    thumbnail = thumbnailUrl,
+                ).onSuccess {
+                    syncSnapshotFromBackend(showToast = false)
+                }.onFailure { err ->
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                    } else {
+                        _toast.value = "Sync error: ${err.message ?: "failed"}"
+                    }
+                }
+            } else {
+                repository.addQueueItem(resolvedTitle, cleanUrl, me.id)
+                if (!videoId.isNullOrBlank()) {
+                    _omnibarState.update { it.copy(queuedVideoIds = it.queuedVideoIds + videoId) }
+                }
+                _toast.value = "Added to shared queue"
+                pushIfSignedIn {
+                    CloudSqlApiClient.addQueueItem(
+                        title = resolvedTitle,
+                        url = cleanUrl,
+                        playNow = false,
+                        thumbnail = thumbnailUrl,
+                    )
+                }
+            }
         }
     }
 

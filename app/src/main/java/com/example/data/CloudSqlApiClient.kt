@@ -14,6 +14,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -974,7 +975,12 @@ object CloudSqlApiClient {
         executeAuthenticated("POST", "/api/chat", JSONObject().put("body", body.trim()))
     }
 
-    suspend fun addQueueItem(title: String, url: String, playNow: Boolean = false): Result<Unit> = runApi {
+    suspend fun addQueueItem(
+        title: String,
+        url: String,
+        playNow: Boolean = false,
+        thumbnail: String? = null,
+    ): Result<Unit> = runApi {
         val domain = runCatching { URI(url).host?.removePrefix("www.") ?: "link" }.getOrDefault("link")
         val mediaType = when {
             url.contains("youtu") -> "youtube"
@@ -983,16 +989,16 @@ object CloudSqlApiClient {
             url.contains("spotify") -> "spotify"
             else -> "link"
         }
-        executeAuthenticated(
-            "POST",
-            "/api/queue",
-            JSONObject()
-                .put("url", url)
-                .put("title", title)
-                .put("domain", domain)
-                .put("media_type", mediaType)
-                .put("playNow", playNow),
-        )
+        val body = JSONObject()
+            .put("url", url)
+            .put("title", title)
+            .put("domain", domain)
+            .put("media_type", mediaType)
+            .put("playNow", playNow)
+        if (!thumbnail.isNullOrBlank()) {
+            body.put("thumbnail", thumbnail)
+        }
+        executeAuthenticated("POST", "/api/queue", body)
     }
 
     suspend fun playQueueItem(remoteQueueId: String): Result<Unit> = runApi {
@@ -1095,6 +1101,99 @@ object CloudSqlApiClient {
             val raw = executeAuthenticated("POST", "/api/link-meta", JSONObject().put("url", url))
             if (raw.isBlank()) JSONObject() else JSONObject(raw)
         }
+    }
+
+    suspend fun searchYouTube(
+        query: String,
+        limit: Int = 6,
+        suggestLimit: Int = 5,
+    ): Result<YouTubeOmnibarResult> = withContext(Dispatchers.IO) {
+        val clean = OmnibarSearchEngine.normalizeQuery(query)
+        if (clean.length < 2) {
+            return@withContext Result.success(YouTubeOmnibarResult(clean, emptyList(), emptyList()))
+        }
+        val safeLimit = limit.coerceIn(1, 12)
+        val safeSuggestLimit = suggestLimit.coerceIn(0, 10)
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        try {
+            val raw = executeAuthenticated(
+                "GET",
+                "/api/youtube/search?q=$encoded&limit=$safeLimit&suggestLimit=$safeSuggestLimit",
+            )
+            Result.success(OmnibarSearchEngine.parseBackendResponse(raw))
+        } catch (authErr: HttpAuthException) {
+            Result.failure(authErr)
+        } catch (err: Exception) {
+            if (err.message?.startsWith("HTTP 404") == true) {
+                runCatching {
+                    val suggestions = if (safeSuggestLimit > 0) {
+                        fetchDirectYouTubeSuggestions(encoded, safeSuggestLimit)
+                    } else {
+                        emptyList()
+                    }
+                    val videos = fetchDirectYouTubeVideos(clean, safeLimit)
+                    YouTubeOmnibarResult(query = clean, suggestions = suggestions, videos = videos)
+                }
+            } else {
+                Result.failure(err)
+            }
+        }
+    }
+
+    private fun fetchDirectYouTubeSuggestions(encodedQuery: String, limit: Int): List<String> {
+        val req = Request.Builder()
+            .url("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=$encodedQuery")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return emptyList()
+                OmnibarSearchEngine.parseSuggestResponse(res.body?.string().orEmpty(), limit)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchDirectYouTubeVideos(query: String, limit: Int): List<YouTubeSearchVideo> {
+        val bodyJson = JSONObject()
+            .put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject()
+                        .put("clientName", "WEB")
+                        .put("clientVersion", "2.20240701.00.00")
+                        .put("hl", "en"),
+                ),
+            )
+            .put("query", query)
+            .toString()
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .build()
+        return runCatching {
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return emptyList()
+                OmnibarSearchEngine.parseInnerTubeSearchResponse(res.body?.string().orEmpty(), limit)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Downloads YouTube thumbnail bytes from allowlisted hosts without sending any auth headers. */
+    suspend fun fetchThumbnailBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return@withContext null
+        val host = uri.host?.lowercase(Locale.US).orEmpty()
+        if (!uri.scheme.equals("https", ignoreCase = true)) return@withContext null
+        if (host != "i.ytimg.com" && host != "img.youtube.com") return@withContext null
+        val req = Request.Builder().url(uri.toString()).get().build()
+        runCatching {
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val bytes = res.body?.bytes() ?: return@use null
+                if (bytes.isEmpty() || bytes.size > 512 * 1024) null else bytes
+            }
+        }.getOrNull()
     }
 
     suspend fun registerFcmToken(token: String): Result<Unit> = runApi {

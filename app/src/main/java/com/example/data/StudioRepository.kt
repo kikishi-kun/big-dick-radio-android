@@ -122,6 +122,21 @@ class StudioRepository(private val dao: StudioDao) {
         }
     }
 
+    suspend fun addQueueItemAndPlay(title: String, url: String, addedBy: String): QueueItemEntity {
+        val now = System.currentTimeMillis()
+        val entity = QueueItemEntity(
+            title = title.trim(),
+            url = url.trim(),
+            addedBy = addedBy,
+            score = 1,
+            playedAt = now,
+            createdAt = now,
+        )
+        val insertedId = dao.insertQueueItem(entity)
+        updateRoomState { it.copy(currentQueueId = insertedId) }
+        return entity.copy(id = insertedId)
+    }
+
     suspend fun voteQueueItem(item: QueueItemEntity, pressed: Int) {
         val newVote = if (item.myVote == pressed) 0 else pressed
         val delta = newVote - item.myVote

@@ -112,7 +112,9 @@ import com.example.notifications.NotificationCenter
 import com.example.notifications.RoomNotificationManager
 import com.example.ui.StudioViewModel
 import com.example.ui.components.BeerCheerDialog
+import com.example.ui.components.HeaderOmnibarPill
 import com.example.ui.components.MiniRadioPlayerBar
+import com.example.ui.components.OmnibarSearchOverlay
 import com.example.ui.components.ReactionBurstOverlay
 import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.AppUpdateHeaderTitle
@@ -396,6 +398,8 @@ private fun AuthenticatedStudioApp(
     var showSettings by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showOmnibar by remember { mutableStateOf(false) }
+    val omnibarState by viewModel.omnibarState.collectAsStateWithLifecycle()
     val openUpdateTrigger by AppUpdateCoordinator.openDialogTrigger.collectAsStateWithLifecycle()
     var lastHandledUpdateTrigger by remember { mutableLongStateOf(0L) }
     LaunchedEffect(openUpdateTrigger) {
@@ -478,113 +482,123 @@ private fun AuthenticatedStudioApp(
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = CarbonCanvas.copy(alpha = 0.92f),
-                        titleContentColor = TextPrimary,
-                    ),
-                    title = {
-                        AppUpdateHeaderTitle(
-                            updateState = state.appUpdate,
-                            onClick = {
-                                showUpdateDialog = true
-                                if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
-                                    viewModel.checkForAppUpdates(manual = true)
-                                }
-                            },
-                        )
-                    },
-                    actions = {
-                        val backend = state.backendStatus
-                        val (pillColor, pillText) = when (backend.state) {
-                            BackendConnectionState.CONNECTED -> EmeraldLive to "LIVE"
-                            BackendConnectionState.CONNECTING -> StudioBlue to "SYNC"
-                            BackendConnectionState.ERROR -> LiveRed to "Offline"
-                            BackendConnectionState.NOT_CONFIGURED,
-                            BackendConnectionState.READY,
-                            -> BeerAmber to "Offline"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clickable {
-                                    when (backend.state) {
-                                        BackendConnectionState.CONNECTED -> viewModel.refreshNow()
-                                        BackendConnectionState.CONNECTING -> Unit
-                                        else -> showSettings = true
-                                    }
-                                }
-                                .padding(horizontal = 4.dp)
-                                .testTag("top_sync_status_pill"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = pillColor.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, pillColor.copy(alpha = 0.6f)),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .background(pillColor, CircleShape),
-                                    )
-                                    Text(
-                                        text = pillText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = pillColor,
-                                    )
-                                }
-                            }
-                        }
-                        val isMuted = state.notificationSettings.isMutedNow(state.nowMs)
-                        val unread = state.unreadNotificationCount
-                        IconButton(
-                            onClick = {
-                                hasNotifPermission = RoomNotificationManager.hasNotificationPermission(context)
-                                showNotifications = true
-                            },
-                            modifier = Modifier.testTag("top_notifications_button"),
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (unread > 0) {
-                                        Badge(containerColor = LiveRed) {
-                                            Text(
-                                                text = if (unread > 9) "9+" else unread.toString(),
-                                                color = Color.White,
-                                                style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(CarbonCanvas.copy(alpha = 0.94f)),
+                ) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Transparent,
+                            titleContentColor = TextPrimary,
+                        ),
+                        title = {
+                            AppUpdateHeaderTitle(
+                                updateState = state.appUpdate,
+                                onClick = {
+                                    showUpdateDialog = true
+                                    if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
+                                        viewModel.checkForAppUpdates(manual = true)
                                     }
                                 },
-                            ) {
-                                Icon(
-                                    imageVector = if (isMuted) Icons.Rounded.NotificationsOff else Icons.Rounded.Notifications,
-                                    contentDescription = "Notifications",
-                                    tint = if (isMuted) BeerAmber else if (unread > 0) StudioBlue else TextSecondary,
-                                )
+                            )
+                        },
+                        actions = {
+                            val backend = state.backendStatus
+                            val (pillColor, pillText) = when (backend.state) {
+                                BackendConnectionState.CONNECTED -> EmeraldLive to "LIVE"
+                                BackendConnectionState.CONNECTING -> StudioBlue to "SYNC"
+                                BackendConnectionState.ERROR -> LiveRed to "Offline"
+                                BackendConnectionState.NOT_CONFIGURED,
+                                BackendConnectionState.READY,
+                                -> BeerAmber to "Offline"
                             }
-                        }
-                        IconButton(
-                            onClick = { showStats = true },
-                            modifier = Modifier.testTag("top_stats_button"),
-                        ) {
-                            Icon(Icons.Rounded.BarChart, contentDescription = "Statistics", tint = TextSecondary)
-                        }
-                        IconButton(
-                            onClick = { showSettings = true },
-                            modifier = Modifier.testTag("top_settings_button"),
-                        ) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings & Release Notes", tint = TextSecondary)
-                        }
-                    },
-                )
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable {
+                                        when (backend.state) {
+                                            BackendConnectionState.CONNECTED -> viewModel.refreshNow()
+                                            BackendConnectionState.CONNECTING -> Unit
+                                            else -> showSettings = true
+                                        }
+                                    }
+                                    .padding(horizontal = 4.dp)
+                                    .testTag("top_sync_status_pill"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = pillColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, pillColor.copy(alpha = 0.6f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .background(pillColor, CircleShape),
+                                        )
+                                        Text(
+                                            text = pillText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = pillColor,
+                                        )
+                                    }
+                                }
+                            }
+                            val isMuted = state.notificationSettings.isMutedNow(state.nowMs)
+                            val unread = state.unreadNotificationCount
+                            IconButton(
+                                onClick = {
+                                    hasNotifPermission = RoomNotificationManager.hasNotificationPermission(context)
+                                    showNotifications = true
+                                },
+                                modifier = Modifier.testTag("top_notifications_button"),
+                            ) {
+                                BadgedBox(
+                                    badge = {
+                                        if (unread > 0) {
+                                            Badge(containerColor = LiveRed) {
+                                                Text(
+                                                    text = if (unread > 9) "9+" else unread.toString(),
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (isMuted) Icons.Rounded.NotificationsOff else Icons.Rounded.Notifications,
+                                        contentDescription = "Notifications",
+                                        tint = if (isMuted) BeerAmber else if (unread > 0) StudioBlue else TextSecondary,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { showStats = true },
+                                modifier = Modifier.testTag("top_stats_button"),
+                            ) {
+                                Icon(Icons.Rounded.BarChart, contentDescription = "Statistics", tint = TextSecondary)
+                            }
+                            IconButton(
+                                onClick = { showSettings = true },
+                                modifier = Modifier.testTag("top_settings_button"),
+                            ) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings & Release Notes", tint = TextSecondary)
+                            }
+                        },
+                    )
+                    HeaderOmnibarPill(
+                        onClick = { showOmnibar = true },
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+                    )
+                }
             },
             bottomBar = {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -787,6 +801,54 @@ private fun AuthenticatedStudioApp(
                 onClearInbox = viewModel::clearNotificationInbox,
                 onSendTestAlert = viewModel::sendTestNotification,
                 onDismiss = { showNotifications = false },
+            )
+        }
+        if (showOmnibar) {
+            OmnibarSearchOverlay(
+                omnibarState = omnibarState,
+                stations = state.allStations,
+                activeStationId = state.radioState.station?.id,
+                onQueryChange = { viewModel.updateOmnibarQuery(it, immediate = false) },
+                onSubmitQuery = { viewModel.updateOmnibarQuery(it, immediate = true) },
+                onPickSuggestion = { viewModel.updateOmnibarQuery(it, immediate = true) },
+                onClear = viewModel::clearOmnibar,
+                onPlayVideo = { title, url, thumb, videoId ->
+                    viewModel.playOrQueueFromOmnibar(
+                        title = title,
+                        url = url,
+                        thumbnailUrl = thumb,
+                        videoId = videoId,
+                        playNow = true,
+                    )
+                    showOmnibar = false
+                    viewModel.clearOmnibar()
+                    navigateToTab(RoomTab.HOME)
+                },
+                onQueueVideo = { title, url, thumb, videoId ->
+                    viewModel.playOrQueueFromOmnibar(
+                        title = title,
+                        url = url,
+                        thumbnailUrl = thumb,
+                        videoId = videoId,
+                        playNow = false,
+                    )
+                },
+                onPlayStation = { station ->
+                    viewModel.playStation(station)
+                    showOmnibar = false
+                    viewModel.clearOmnibar()
+                },
+                onSelectTab = { tabId ->
+                    RoomTab.entries.find { it.name.equals(tabId, ignoreCase = true) }?.let {
+                        navigateToTab(it)
+                    }
+                    showOmnibar = false
+                    viewModel.clearOmnibar()
+                },
+                onClose = {
+                    showOmnibar = false
+                    viewModel.clearOmnibar()
+                },
             )
         }
     }
