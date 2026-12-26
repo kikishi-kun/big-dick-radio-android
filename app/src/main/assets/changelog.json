@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.19",
+    "versionCode": 69,
+    "date": "2026-12-26",
+    "changes": [
+      "feat(ui): add support for refreshing missing update release notes"
+    ]
+  },
+  {
     "version": "5.18",
     "versionCode": 68,
     "date": "2026-12-26",
