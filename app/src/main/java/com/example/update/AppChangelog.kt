@@ -41,19 +41,25 @@ data class ChangelogEntry(
         fun fromJson(obj: JSONObject, defaultSource: ChangelogSource = ChangelogSource.BUNDLED): ChangelogEntry? {
             val rawVersion = obj.optNullable("version")
                 ?: obj.optNullable("tagName")
+                ?: obj.optNullable("tag_name")
                 ?: obj.optNullable("releaseName")
+                ?: obj.optNullable("release_name")
                 ?: return null
             val version = AppChangelogParser.normalizeVersion(rawVersion).ifBlank { rawVersion }
             val versionCode = obj.optInt("versionCode", 0).takeIf { it > 0 }
+                ?: obj.optInt("version_code", 0).takeIf { it > 0 }
                 ?: obj.optInt("buildCode", 0).takeIf { it > 0 }
-            val date = obj.optNullable("date") ?: obj.optNullable("updatedAt")?.take(10)
-            val title = obj.optNullable("title") ?: obj.optNullable("name")
-            val changes = when {
-                obj.has("changes") && !obj.isNull("changes") -> AppChangelogParser.extractChangeList(obj.get("changes"))
-                obj.has("notes") && !obj.isNull("notes") -> AppChangelogParser.extractChangeList(obj.get("notes"))
-                obj.has("body") && !obj.isNull("body") -> AppChangelogParser.parseMarkdownNotes(obj.optString("body"))
-                else -> emptyList()
-            }
+                ?: obj.optInt("build_code", 0).takeIf { it > 0 }
+            val date = obj.optNullable("date")
+                ?: obj.optNullable("publishedAt")?.take(10)
+                ?: obj.optNullable("published_at")?.take(10)
+                ?: obj.optNullable("updatedAt")?.take(10)
+                ?: obj.optNullable("updated_at")?.take(10)
+            val title = obj.optNullable("title")
+                ?: obj.optNullable("name")
+                ?: obj.optNullable("releaseName")
+                ?: obj.optNullable("release_name")
+            val changes = AppChangelogParser.extractEntryChanges(obj)
             if (changes.isEmpty()) return null
             val source = obj.optNullable("source")
                 ?.let { raw -> runCatching { ChangelogSource.valueOf(raw) }.getOrNull() }
@@ -113,21 +119,131 @@ data class PostUpdateNotice(
     }
 }
 
+data class ManifestReferenceUrls(
+    val changelogUrl: String? = null,
+    val releaseUrl: String? = null,
+)
+
 object AppChangelogParser {
     private val BULLET_PREFIX_REGEX = Regex("""^(?:[-*•]+|\d+[.)])\s+""")
     private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]]+)]\([^)]+\)""")
     private val MARKDOWN_STYLE_REGEX = Regex("""(\*\*|__|~~|`)""")
+    private val HTML_COMMENT_REGEX = Regex("""<!--[\s\S]*?-->""")
+    private val GENERIC_PLACEHOLDER_REGEX = Regex(
+        """^includes?\s+the\s+latest\b.*\b(?:fixes|improvements)\b\.?$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val BOILERPLATE_PREFIXES = listOf(
         "asset:",
-        "automated ",
+        "automated debug apk",
+        "automated release apk",
+        "automated apk",
+        "automated build",
         "full changelog:",
         "built from commit",
+        "sha256:",
+        "checksum:",
+        "download:",
     )
 
     private val EMBEDDED_VERSION_REGEX = Regex(
         """\bv(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)\b""",
         RegexOption.IGNORE_CASE,
     )
+
+    private val NESTED_CONTAINER_KEYS = listOf(
+        "release",
+        "latestRelease",
+        "latest_release",
+        "update",
+        "metadata",
+        "data",
+    )
+
+    private val RAW_NOTE_KEYS = listOf(
+        "releaseNotes",
+        "release_notes",
+        "releaseBody",
+        "release_body",
+        "changelog",
+        "change_log",
+        "changelogMarkdown",
+        "changelog_markdown",
+        "notes",
+        "notesMarkdown",
+        "notes_markdown",
+        "body",
+        "whatsNew",
+        "whats_new",
+        "description",
+        "summary",
+    )
+
+    private val CHANGE_LIST_KEYS = listOf(
+        "changes",
+        "releaseNotes",
+        "release_notes",
+        "changelog",
+        "change_log",
+        "changelogMarkdown",
+        "changelog_markdown",
+        "notes",
+        "notesMarkdown",
+        "notes_markdown",
+        "body",
+        "releaseBody",
+        "release_body",
+        "whatsNew",
+        "whats_new",
+        "commits",
+        "commitMessages",
+        "commit_messages",
+        "description",
+        "summary",
+    )
+
+    private val ENTRY_LIST_KEYS = listOf(
+        "changelogEntries",
+        "changelog_entries",
+        "releases",
+        "changelog",
+        "change_log",
+    )
+
+    private val CHANGELOG_URL_KEYS = listOf(
+        "changelogUrl",
+        "changelog_url",
+        "releaseNotesUrl",
+        "release_notes_url",
+        "notesUrl",
+        "notes_url",
+    )
+
+    private val RELEASE_URL_KEYS = listOf(
+        "releaseUrl",
+        "release_url",
+        "htmlUrl",
+        "html_url",
+        "githubReleaseUrl",
+        "github_release_url",
+    )
+
+    fun isGenericPlaceholder(text: String?): Boolean {
+        val cleaned = text?.trim()?.takeIf { it.isNotBlank() } ?: return true
+        val lower = cleaned.lowercase()
+        return GENERIC_PLACEHOLDER_REGEX.matches(cleaned) ||
+            lower == "bug fixes and improvements." ||
+            lower == "bug fixes and improvements" ||
+            lower == "latest fixes and improvements." ||
+            lower == "latest fixes and improvements" ||
+            lower == "no release notes provided." ||
+            lower == "no release notes provided" ||
+            lower == "no release notes." ||
+            lower == "no release notes"
+    }
+
+    fun hasSpecificChanges(changes: List<String>): Boolean =
+        changes.any { it.isNotBlank() && !isGenericPlaceholder(it) }
 
     fun normalizeVersion(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
@@ -139,7 +255,13 @@ object AppChangelogParser {
     }
 
     fun parseMarkdownNotes(raw: String?): List<String> {
-        val text = raw?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val initial = raw?.trim()?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val unescaped = if (!initial.contains('\n') && (initial.contains("\\n") || initial.contains("\\r\\n"))) {
+            initial.replace("\\r\\n", "\n").replace("\\n", "\n")
+        } else {
+            initial
+        }
+        val text = HTML_COMMENT_REGEX.replace(unescaped, "")
         val lines = text.replace("\r\n", "\n").split('\n')
         val parsed = LinkedHashSet<String>()
         val fallbackLines = LinkedHashSet<String>()
@@ -153,6 +275,7 @@ object AppChangelogParser {
             val cleaned = cleanMarkdown(BULLET_PREFIX_REGEX.replace(trimmed, "")).trim()
             if (cleaned.isBlank()) continue
             val lower = cleaned.lowercase()
+            if (lower.startsWith("chore: bump app version") || lower.contains("[skip ci]")) continue
             if (BOILERPLATE_PREFIXES.any { lower.startsWith(it) }) {
                 fallbackLines.add(cleaned)
                 continue
@@ -161,6 +284,19 @@ object AppChangelogParser {
         }
 
         return if (parsed.isNotEmpty()) parsed.toList() else fallbackLines.toList()
+    }
+
+    fun extractEntryChanges(obj: JSONObject): List<String> {
+        var genericFallback: List<String> = emptyList()
+        for (key in CHANGE_LIST_KEYS) {
+            if (!obj.has(key) || obj.isNull(key)) continue
+            val items = extractChangeList(obj.opt(key))
+            if (items.isNotEmpty()) {
+                if (hasSpecificChanges(items)) return items
+                if (genericFallback.isEmpty()) genericFallback = items
+            }
+        }
+        return genericFallback
     }
 
     fun extractChangeList(rawValue: Any?): List<String> = when (rawValue) {
@@ -172,53 +308,148 @@ object AppChangelogParser {
                 when (item) {
                     is String -> parseMarkdownNotes(item).forEach { result.add(it) }
                     is JSONObject -> {
-                        val nested = ChangelogEntry.fromJson(item, ChangelogSource.REMOTE_MANIFEST)
-                        nested?.changes?.forEach { result.add(it) }
+                        val commitMsg = extractCommitSubject(item)
+                        if (commitMsg != null) {
+                            result.add(commitMsg)
+                        } else {
+                            val nested = ChangelogEntry.fromJson(item, ChangelogSource.REMOTE_MANIFEST)
+                            nested?.changes?.forEach { result.add(it) }
+                                ?: extractEntryChanges(item).forEach { result.add(it) }
+                        }
                     }
                 }
             }
             result.toList()
         }
+        is JSONObject -> {
+            val nested = ChangelogEntry.fromJson(rawValue, ChangelogSource.REMOTE_MANIFEST)
+            nested?.changes ?: extractEntryChanges(rawValue)
+        }
         is String -> parseMarkdownNotes(rawValue)
         else -> emptyList()
     }
 
+    private fun extractCommitSubject(obj: JSONObject): String? {
+        val rawMessage = obj.optString("message").takeIf { obj.has("message") && !obj.isNull("message") }
+            ?: obj.optJSONObject("commit")?.optString("message")
+            ?: return null
+        val firstLine = rawMessage.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() } ?: return null
+        val lower = firstLine.lowercase()
+        if (lower.startsWith("chore: bump app version") || lower.contains("[skip ci]")) return null
+        return cleanMarkdown(BULLET_PREFIX_REGEX.replace(firstLine, "")).trim().takeIf { it.isNotBlank() }
+    }
+
+    private fun candidateObjects(root: JSONObject): List<JSONObject> = buildList {
+        add(root)
+        for (key in NESTED_CONTAINER_KEYS) {
+            root.optJSONObject(key)?.let(::add)
+        }
+    }
+
     fun parseManifestChangelogEntries(obj: JSONObject): List<ChangelogEntry> {
-        val candidateKeys = listOf("changelogEntries", "releases", "changelog")
-        for (key in candidateKeys) {
-            val arr = obj.optJSONArray(key) ?: continue
-            val entries = buildList {
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    ChangelogEntry.fromJson(item, ChangelogSource.REMOTE_MANIFEST)?.let(::add)
+        for (candidate in candidateObjects(obj)) {
+            for (key in ENTRY_LIST_KEYS) {
+                val arr = candidate.optJSONArray(key) ?: continue
+                val entries = buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        ChangelogEntry.fromJson(item, ChangelogSource.REMOTE_MANIFEST)?.let(::add)
+                    }
                 }
+                if (entries.isNotEmpty()) return entries
             }
-            if (entries.isNotEmpty()) return entries
         }
         return emptyList()
     }
 
     fun parseManifestChanges(obj: JSONObject): Pair<String?, List<String>> {
-        val rawNoteKeys = listOf("releaseNotes", "changelog", "notes", "body")
+        val candidates = candidateObjects(obj)
         var rawText: String? = null
-        for (key in rawNoteKeys) {
-            if (!obj.has(key) || obj.isNull(key)) continue
-            val value = obj.opt(key)
-            if (value is String && value.trim().isNotBlank() && value.trim() != "null") {
-                rawText = value.trim()
-                break
+        var genericRawText: String? = null
+        for (candidate in candidates) {
+            for (key in RAW_NOTE_KEYS) {
+                if (!candidate.has(key) || candidate.isNull(key)) continue
+                val value = candidate.opt(key)
+                if (value is String) {
+                    val trimmed = value.trim()
+                    if (trimmed.isNotBlank() && trimmed != "null") {
+                        val parsed = parseMarkdownNotes(trimmed)
+                        if (hasSpecificChanges(parsed)) {
+                            rawText = trimmed
+                            break
+                        } else if (genericRawText == null) {
+                            genericRawText = trimmed
+                        }
+                    }
+                }
             }
+            if (rawText != null) break
         }
+        val effectiveRaw = rawText ?: genericRawText
 
-        val listKeys = listOf("changes", "changelog", "releaseNotes", "notes", "body")
-        for (key in listKeys) {
-            if (!obj.has(key) || obj.isNull(key)) continue
-            val items = extractChangeList(obj.opt(key))
-            if (items.isNotEmpty()) {
-                return rawText to items
+        var genericList: List<String> = emptyList()
+        for (candidate in candidates) {
+            for (key in CHANGE_LIST_KEYS) {
+                if (!candidate.has(key) || candidate.isNull(key)) continue
+                val items = extractChangeList(candidate.opt(key))
+                if (items.isNotEmpty()) {
+                    if (hasSpecificChanges(items)) {
+                        return effectiveRaw to items
+                    }
+                    if (genericList.isEmpty()) genericList = items
+                }
             }
         }
-        return rawText to emptyList()
+        return effectiveRaw to genericList
+    }
+
+    fun parseManifestReferenceUrls(obj: JSONObject): ManifestReferenceUrls {
+        val candidates = candidateObjects(obj)
+        val changelogUrl = firstNonBlankString(candidates, CHANGELOG_URL_KEYS)
+        val releaseUrl = firstNonBlankString(candidates, RELEASE_URL_KEYS)
+        return ManifestReferenceUrls(changelogUrl = changelogUrl, releaseUrl = releaseUrl)
+    }
+
+    private fun firstNonBlankString(objects: List<JSONObject>, keys: List<String>): String? {
+        for (obj in objects) {
+            for (key in keys) {
+                if (!obj.has(key) || obj.isNull(key)) continue
+                val value = obj.opt(key)
+                if (value is String) {
+                    val trimmed = value.trim()
+                    if (trimmed.isNotBlank() && trimmed != "null") return trimmed
+                }
+            }
+        }
+        return null
+    }
+
+    fun findMatchingEntry(
+        entries: List<ChangelogEntry>,
+        version: String?,
+        versionCode: Int?,
+    ): ChangelogEntry? {
+        if (entries.isEmpty()) return null
+        val normVersion = normalizeVersion(version).takeIf { it.isNotBlank() && !it.equals("latest", ignoreCase = true) }
+        val targetSem = SemanticVersion.parse(normVersion)
+        if (targetSem != null) {
+            entries.firstOrNull { entry ->
+                val entrySem = SemanticVersion.parse(entry.normalizedVersion)
+                entrySem != null && entrySem == targetSem &&
+                    (versionCode == null || versionCode <= 0 || entry.versionCode == null || entry.versionCode == versionCode)
+            }?.let { return it }
+            entries.firstOrNull { entry ->
+                val entrySem = SemanticVersion.parse(entry.normalizedVersion)
+                entrySem != null && entrySem == targetSem
+            }?.let { return it }
+        }
+        if (versionCode != null && versionCode > 0) {
+            entries.firstOrNull { it.versionCode == versionCode }?.let { return it }
+        }
+        if (normVersion != null) {
+            entries.firstOrNull { it.normalizedVersion.equals(normVersion, ignoreCase = true) }?.let { return it }
+        }
+        return null
     }
 
     fun parseBundledJson(raw: String): List<ChangelogEntry> {
@@ -228,7 +459,11 @@ object AppChangelogParser {
             trimmed.startsWith("[") -> JSONArray(trimmed)
             trimmed.startsWith("{") -> {
                 val root = JSONObject(trimmed)
-                root.optJSONArray("releases") ?: root.optJSONArray("changelog") ?: JSONArray()
+                root.optJSONArray("releases")
+                    ?: root.optJSONArray("changelogEntries")
+                    ?: root.optJSONArray("changelog_entries")
+                    ?: root.optJSONArray("changelog")
+                    ?: JSONArray()
             }
             else -> return emptyList()
         }

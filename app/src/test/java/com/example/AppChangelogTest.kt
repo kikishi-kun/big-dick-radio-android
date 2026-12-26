@@ -272,4 +272,182 @@ class AppChangelogTest {
         composeRule.onNodeWithTag("whats_new_dismiss_button").performClick()
         assertTrue(dismissed)
     }
+
+    @Test
+    fun parseManifest_handlesNestedReleaseSnakeCaseEmptyChangesAndCommitObjects() {
+        val manifest = AppUpdateClient.parseManifest(
+            JSONObject(
+                """
+                {
+                  "available": true,
+                  "configured": true,
+                  "filename": "app-latest.apk",
+                  "downloadUrl": "/api/apk/latest",
+                  "tag_name": "v5.17",
+                  "release_name": "Big Dick Radio v5.17 (build 67)",
+                  "changes": [],
+                  "release_notes": "Includes the latest Big Dick Radio fixes and improvements.",
+                  "release": {
+                    "body": "## What's New in v5.17 (build 67)\\n- Added status manager quick edit\\n- Automated changelog generation bundled into every APK\\nBuilt from commit `12345678` on 2026-12-26.",
+                    "html_url": "https://github.com/acme/bdr/releases/tag/latest"
+                  }
+                }
+                """.trimIndent()
+            )
+        )
+        assertTrue(manifest.hasSpecificReleaseNotes())
+        assertEquals(
+            listOf(
+                "Added status manager quick edit",
+                "Automated changelog generation bundled into every APK",
+            ),
+            manifest.displayChanges(),
+        )
+        assertEquals("https://github.com/acme/bdr/releases/tag/latest", manifest.releaseUrl)
+        assertEquals(
+            "https://api.github.com/repos/acme/bdr/releases/tags/latest",
+            AppUpdateClient.parseGitHubReleaseApiUrl(manifest.releaseUrl),
+        )
+        assertNull(AppUpdateClient.parseGitHubReleaseApiUrl("https://evil.example/acme/bdr/releases/latest"))
+
+        val commitManifest = AppUpdateClient.parseManifest(
+            JSONObject(
+                """
+                {
+                  "available": true,
+                  "configured": true,
+                  "tagName": "v5.18",
+                  "commits": [
+                    {"commit": {"message": "chore: bump app version to 5.18 (68) [skip ci]"}},
+                    {"commit": {"message": "feat: add release notes fallback\n\nExtra details"}}
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        assertEquals(listOf("feat: add release notes fallback"), commitManifest.displayChanges())
+    }
+
+    @Test
+    fun enrichFromApk_readsBundledChangelogWhenManifestHasNoNotes() {
+        val tempApk = java.io.File.createTempFile("test_update_", ".apk")
+        try {
+            java.util.zip.ZipOutputStream(tempApk.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("assets/changelog.json"))
+                val json = """
+                    [
+                      {
+                        "version": "5.17",
+                        "versionCode": 67,
+                        "date": "2026-12-26",
+                        "title": "Status Polish",
+                        "changes": ["Fixed release notes display in App Updates"]
+                      }
+                    ]
+                """.trimIndent()
+                zip.write(json.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+
+            val bareManifest = AppUpdateClient.parseManifest(
+                JSONObject(
+                    """
+                    {
+                      "available": true,
+                      "configured": true,
+                      "filename": "app-latest.apk",
+                      "downloadUrl": "/api/apk/latest",
+                      "tagName": "latest",
+                      "releaseName": "Big Dick Radio v5.17 (build 67)"
+                    }
+                    """.trimIndent()
+                )
+            )
+            assertFalse(bareManifest.hasSpecificReleaseNotes())
+
+            val enriched = AppUpdateCoordinator.enrichFromApkIfNeeded(bareManifest, tempApk)
+            assertTrue(enriched.hasSpecificReleaseNotes())
+            assertEquals(
+                listOf("Fixed release notes display in App Updates"),
+                enriched.displayChanges(),
+            )
+        } finally {
+            tempApk.delete()
+        }
+    }
+
+    @Test
+    fun updateDialog_showsLoadingAndRefreshAffordanceWhenNotesMissing() {
+        val emptyManifest = AppUpdateClient.parseManifest(
+            JSONObject(
+                """
+                {
+                  "available": true,
+                  "configured": true,
+                  "filename": "app-latest.apk",
+                  "downloadUrl": "/api/apk/latest",
+                  "tagName": "v5.17",
+                  "releaseName": "Big Dick Radio v5.17 (build 67)",
+                  "changes": ["Includes the latest Big Dick Radio fixes and improvements."]
+                }
+                """.trimIndent()
+            )
+        )
+        var refreshClicked = false
+
+        composeRule.setContent {
+            BbcRadio2Theme {
+                AppUpdateDialog(
+                    state = AppUpdateUiState(
+                        installedVersion = "5.16",
+                        installedVersionCode = 66,
+                        status = AppUpdateStatus.UPDATE_AVAILABLE,
+                        manifest = emptyManifest,
+                        isRefreshingReleaseNotes = false,
+                    ),
+                    onCheckAgain = {},
+                    onDownloadAndInstall = {},
+                    onInstallNow = {},
+                    onOpenInstallSettings = {},
+                    onCancelDownload = {},
+                    onDismiss = {},
+                    onRefreshNotes = { refreshClicked = true },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("update_refresh_notes_button").performScrollTo().performClick()
+        assertTrue(refreshClicked)
+    }
+
+    @Test
+    fun updateState_effectiveIncomingManifestFallsBackToMatchingHistoryEntry() {
+        val bareManifest = AppUpdateClient.parseManifest(
+            JSONObject(
+                """
+                {
+                  "available": true,
+                  "configured": true,
+                  "tagName": "latest",
+                  "releaseName": "Big Dick Radio v5.17 (build 67)"
+                }
+                """.trimIndent()
+            )
+        )
+        val state = AppUpdateUiState(
+            installedVersion = "5.16",
+            installedVersionCode = 66,
+            status = AppUpdateStatus.UPDATE_AVAILABLE,
+            manifest = bareManifest,
+            changelogHistory = listOf(
+                ChangelogEntry(
+                    version = "5.17",
+                    versionCode = 67,
+                    changes = listOf("History-backed release note"),
+                ),
+            ),
+        )
+        assertTrue(state.hasIncomingReleaseNotes)
+        assertEquals(listOf("History-backed release note"), state.effectiveIncomingChanges())
+    }
 }

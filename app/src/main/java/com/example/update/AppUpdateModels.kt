@@ -92,6 +92,8 @@ data class ApkUpdateManifest(
     val releaseNotes: String? = null,
     val changelog: List<String> = emptyList(),
     val changelogEntries: List<ChangelogEntry> = emptyList(),
+    val changelogUrl: String? = null,
+    val releaseUrl: String? = null,
 ) {
     val fingerprint: String
         get() = "${tagName.orEmpty()}|${releaseName.orEmpty()}|${updatedAt.orEmpty()}|${sizeBytes ?: 0L}"
@@ -140,18 +142,79 @@ data class ApkUpdateManifest(
         }
     }
 
+    fun matchingChangelogEntry(): ChangelogEntry? =
+        AppChangelogParser.findMatchingEntry(
+            entries = changelogEntries,
+            version = parsedVersion?.toString() ?: tagName ?: releaseName,
+            versionCode = parsedBuildCode,
+        )
+
     fun displayChanges(): List<String> {
-        if (changelog.isNotEmpty()) return changelog
-        val parsed = AppChangelogParser.parseMarkdownNotes(releaseNotes)
-        if (parsed.isNotEmpty()) return parsed
-        val fromEntries = changelogEntries.firstOrNull()?.changes.orEmpty()
-        if (fromEntries.isNotEmpty()) return fromEntries
-        return emptyList()
+        val fromParsed = AppChangelogParser.parseMarkdownNotes(releaseNotes)
+        val fromMatchedEntry = matchingChangelogEntry()?.changes.orEmpty()
+        val fromLatestEntry = changelogEntries
+            .sortedByDescending { it.versionCode ?: 0 }
+            .firstOrNull { AppChangelogParser.hasSpecificChanges(it.changes) }
+            ?.changes
+            ?: changelogEntries.firstOrNull { it.changes.isNotEmpty() }?.changes.orEmpty()
+
+        val candidates = listOf(changelog, fromParsed, fromMatchedEntry, fromLatestEntry)
+        candidates.firstOrNull { AppChangelogParser.hasSpecificChanges(it) }?.let { return it }
+        return candidates.firstOrNull { it.isNotEmpty() }.orEmpty()
+    }
+
+    fun hasSpecificReleaseNotes(): Boolean =
+        AppChangelogParser.hasSpecificChanges(displayChanges()) ||
+            changelogEntries.any { AppChangelogParser.hasSpecificChanges(it.changes) }
+
+    fun enrichWith(
+        rawNotes: String? = null,
+        directChanges: List<String> = emptyList(),
+        entries: List<ChangelogEntry> = emptyList(),
+    ): ApkUpdateManifest {
+        val mergedEntries = if (entries.isNotEmpty()) {
+            AppChangelogParser.mergeEntries(changelogEntries, entries)
+        } else {
+            changelogEntries
+        }
+        val nextRawNotes = when {
+            AppChangelogParser.hasSpecificChanges(AppChangelogParser.parseMarkdownNotes(releaseNotes)) -> releaseNotes
+            AppChangelogParser.hasSpecificChanges(AppChangelogParser.parseMarkdownNotes(rawNotes)) -> rawNotes
+            !releaseNotes.isNullOrBlank() -> releaseNotes
+            !rawNotes.isNullOrBlank() -> rawNotes
+            else -> null
+        }
+        val nextChangelog = when {
+            AppChangelogParser.hasSpecificChanges(changelog) -> changelog
+            AppChangelogParser.hasSpecificChanges(directChanges) -> directChanges
+            else -> {
+                val parsed = AppChangelogParser.parseMarkdownNotes(nextRawNotes)
+                val fromMatch = AppChangelogParser.findMatchingEntry(
+                    entries = mergedEntries,
+                    version = parsedVersion?.toString() ?: tagName ?: releaseName,
+                    versionCode = parsedBuildCode,
+                )?.changes.orEmpty()
+                when {
+                    AppChangelogParser.hasSpecificChanges(fromMatch) -> fromMatch
+                    AppChangelogParser.hasSpecificChanges(parsed) -> parsed
+                    changelog.isNotEmpty() -> changelog
+                    directChanges.isNotEmpty() -> directChanges
+                    fromMatch.isNotEmpty() -> fromMatch
+                    else -> parsed
+                }
+            }
+        }
+        return copy(
+            releaseNotes = nextRawNotes,
+            changelog = nextChangelog,
+            changelogEntries = mergedEntries,
+        )
     }
 
     fun toChangelogEntry(source: ChangelogSource = ChangelogSource.REMOTE_MANIFEST): ChangelogEntry? {
         val items = displayChanges()
         if (items.isEmpty()) return null
+        val matched = matchingChangelogEntry()
         val normalizedTag = AppChangelogParser.normalizeVersion(tagName)
             .takeIf { it.isNotBlank() && !it.equals("latest", ignoreCase = true) && SemanticVersion.parse(it) != null }
         val normalizedRelease = AppChangelogParser.normalizeVersion(releaseName)
@@ -159,16 +222,18 @@ data class ApkUpdateManifest(
         val versionStr = normalizedTag
             ?: normalizedRelease
             ?: parsedVersion?.toString()
+            ?: matched?.normalizedVersion?.takeIf { it.isNotBlank() }
             ?: AppChangelogParser.normalizeVersion(tagName).takeIf { it.isNotBlank() && !it.equals("latest", ignoreCase = true) }
             ?: AppChangelogParser.normalizeVersion(releaseName).takeIf { it.isNotBlank() }
             ?: "Update"
-        val cleanTitle = releaseName?.trim()?.takeIf {
-            it.isNotBlank() && !it.equals(displayVersionOrRelease(), ignoreCase = true)
-        }
+        val cleanTitle = matched?.title?.takeIf { it.isNotBlank() }
+            ?: releaseName?.trim()?.takeIf {
+                it.isNotBlank() && !it.equals(displayVersionOrRelease(), ignoreCase = true)
+            }
         return ChangelogEntry(
             version = versionStr,
-            versionCode = parsedBuildCode,
-            date = updatedAt?.take(10),
+            versionCode = parsedBuildCode ?: matched?.versionCode,
+            date = updatedAt?.take(10) ?: matched?.date,
             title = cleanTitle,
             changes = items,
             source = source,
@@ -191,6 +256,8 @@ data class ApkUpdateManifest(
             if (changelogEntries.isNotEmpty()) {
                 put("changelogEntries", JSONArray().apply { changelogEntries.forEach { put(it.toJson()) } })
             }
+            if (!changelogUrl.isNullOrBlank()) put("changelogUrl", changelogUrl)
+            if (!releaseUrl.isNullOrBlank()) put("releaseUrl", releaseUrl)
         }
 
     companion object {
@@ -201,18 +268,19 @@ data class ApkUpdateManifest(
             val configured = obj.optBoolean("configured", available)
             val filename = obj.optNullableString("filename") ?: "app-latest.apk"
             val downloadUrl = obj.optNullableString("downloadUrl") ?: AppUpdateClient.DEFAULT_APK_DOWNLOAD_PATH
-            val tagName = obj.optNullableString("tagName")
-            val releaseName = obj.optNullableString("releaseName")
+            val tagName = obj.optNullableString("tagName") ?: obj.optNullableString("tag_name")
+            val releaseName = obj.optNullableString("releaseName") ?: obj.optNullableString("release_name")
             val sizeBytes = if (obj.has("sizeBytes") && !obj.isNull("sizeBytes")) {
                 obj.optLong("sizeBytes", -1L).takeIf { it > 0L }
             } else {
                 null
             }
-            val updatedAt = obj.optNullableString("updatedAt")
+            val updatedAt = obj.optNullableString("updatedAt") ?: obj.optNullableString("updated_at")
             val updatedAtMs = SupabaseClient.parseIsoToMillis(updatedAt)
             val message = obj.optNullableString("message")
             val (rawNotes, parsedChanges) = AppChangelogParser.parseManifestChanges(obj)
             val parsedEntries = AppChangelogParser.parseManifestChangelogEntries(obj)
+            val refs = AppChangelogParser.parseManifestReferenceUrls(obj)
             return ApkUpdateManifest(
                 available = available,
                 configured = configured,
@@ -227,6 +295,8 @@ data class ApkUpdateManifest(
                 releaseNotes = rawNotes,
                 changelog = parsedChanges,
                 changelogEntries = parsedEntries,
+                changelogUrl = refs.changelogUrl,
+                releaseUrl = refs.releaseUrl,
             )
         }
 
@@ -291,6 +361,7 @@ data class AppUpdateUiState(
     val errorMessage: String? = null,
     val changelogHistory: List<ChangelogEntry> = emptyList(),
     val postUpdateNotice: PostUpdateNotice? = null,
+    val isRefreshingReleaseNotes: Boolean = false,
 ) {
     val hasUpdate: Boolean
         get() = manifest != null && status in setOf(
@@ -315,4 +386,28 @@ data class AppUpdateUiState(
                     (installedVersionCode > 0 && it.versionCode == installedVersionCode)
             } ?: changelogHistory.firstOrNull()
         }
+
+    fun effectiveIncomingManifest(): ApkUpdateManifest? {
+        val base = manifest ?: return null
+        if (base.hasSpecificReleaseNotes()) return base
+        val historyMatch = AppChangelogParser.findMatchingEntry(
+            entries = changelogHistory,
+            version = base.parsedVersion?.toString() ?: base.tagName ?: base.releaseName,
+            versionCode = base.parsedBuildCode,
+        ) ?: return base
+        return if (AppChangelogParser.hasSpecificChanges(historyMatch.changes)) {
+            base.enrichWith(
+                directChanges = historyMatch.changes,
+                entries = listOf(historyMatch),
+            )
+        } else {
+            base
+        }
+    }
+
+    val hasIncomingReleaseNotes: Boolean
+        get() = effectiveIncomingManifest()?.hasSpecificReleaseNotes() == true
+
+    fun effectiveIncomingChanges(): List<String> =
+        effectiveIncomingManifest()?.displayChanges().orEmpty()
 }

@@ -180,8 +180,10 @@ fun AppUpdateDialog(
     onOpenInstallSettings: () -> Unit,
     onCancelDownload: () -> Unit,
     onDismiss: () -> Unit,
+    onRefreshNotes: (() -> Unit)? = null,
 ) {
     val dateFmt = remember { SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()) }
+    val incomingManifest = state.effectiveIncomingManifest()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -303,23 +305,27 @@ fun AppUpdateDialog(
                     }
 
                     AppUpdateStatus.UPDATE_AVAILABLE -> {
-                        state.manifest?.let { manifest ->
+                        incomingManifest?.let { manifest ->
                             ReleaseInfoCard(
                                 manifest = manifest,
                                 accent = StudioBlue,
                                 headerText = "Update available",
                                 dateFmt = dateFmt,
+                                isLoadingNotes = state.isRefreshingReleaseNotes,
+                                onRefreshNotes = onRefreshNotes,
                             )
                         }
                     }
 
                     AppUpdateStatus.DOWNLOADING -> {
-                        state.manifest?.let { manifest ->
+                        incomingManifest?.let { manifest ->
                             ReleaseInfoCard(
                                 manifest = manifest,
                                 accent = StudioBlue,
                                 headerText = "Downloading update…",
                                 dateFmt = dateFmt,
+                                isLoadingNotes = state.isRefreshingReleaseNotes,
+                                onRefreshNotes = null,
                             )
                         }
                         val progress = state.downloadProgress
@@ -367,12 +373,14 @@ fun AppUpdateDialog(
                     }
 
                     AppUpdateStatus.NEEDS_INSTALL_PERMISSION -> {
-                        state.manifest?.let { manifest ->
+                        incomingManifest?.let { manifest ->
                             ReleaseInfoCard(
                                 manifest = manifest,
                                 accent = BeerAmber,
                                 headerText = "Permission needed to install",
                                 dateFmt = dateFmt,
+                                isLoadingNotes = state.isRefreshingReleaseNotes,
+                                onRefreshNotes = onRefreshNotes,
                             )
                         }
                         Surface(
@@ -402,12 +410,14 @@ fun AppUpdateDialog(
                     }
 
                     AppUpdateStatus.READY_TO_INSTALL -> {
-                        state.manifest?.let { manifest ->
+                        incomingManifest?.let { manifest ->
                             ReleaseInfoCard(
                                 manifest = manifest,
                                 accent = EmeraldLive,
                                 headerText = "Ready to install",
                                 dateFmt = dateFmt,
+                                isLoadingNotes = state.isRefreshingReleaseNotes,
+                                onRefreshNotes = onRefreshNotes,
                             )
                         }
                         Text(
@@ -546,6 +556,8 @@ private fun ReleaseInfoCard(
     accent: Color,
     headerText: String,
     dateFmt: SimpleDateFormat,
+    isLoadingNotes: Boolean = false,
+    onRefreshNotes: (() -> Unit)? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -599,6 +611,8 @@ private fun ReleaseInfoCard(
                 manifest = manifest,
                 accent = accent,
                 modifier = Modifier.padding(top = 4.dp),
+                isLoadingNotes = isLoadingNotes,
+                onRefreshNotes = onRefreshNotes,
             )
         }
     }

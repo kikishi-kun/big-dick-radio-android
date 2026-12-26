@@ -588,6 +588,13 @@ class StudioViewModel(
         }
     }
 
+    fun refreshUpdateReleaseNotesIfMissing() {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            AppUpdateCoordinator.refreshReleaseNotesIfMissing(getApplication())
+        }
+    }
+
     fun downloadAndInstallUpdate() {
         if (!hasAuthorizedSession()) return
         AppUpdateCoordinator.startDownloadAndInstall(getApplication())

@@ -217,7 +217,8 @@ fun SettingsDialog(
                                 )
                             }
                             if (updateState.hasUpdate) {
-                                val previewChanges = updateState.manifest?.displayChanges().orEmpty().take(2)
+                                val allChanges = updateState.effectiveIncomingChanges()
+                                val previewChanges = allChanges.take(3)
                                 if (previewChanges.isNotEmpty()) {
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
@@ -230,6 +231,13 @@ fun SettingsDialog(
                                                 text = "• $change",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = TextPrimary,
+                                            )
+                                        }
+                                        if (allChanges.size > previewChanges.size) {
+                                            Text(
+                                                text = "+${allChanges.size - previewChanges.size} more in App Updates",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextSecondary,
                                             )
                                         }
                                     }

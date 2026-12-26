@@ -557,6 +557,8 @@ private fun AuthenticatedStudioApp(
             showUpdateDialog = true
             if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
                 viewModel.checkForAppUpdates(manual = true)
+            } else if (state.appUpdate.hasUpdate && !state.appUpdate.hasIncomingReleaseNotes) {
+                viewModel.refreshUpdateReleaseNotesIfMissing()
             }
         }
     }
@@ -710,6 +712,8 @@ private fun AuthenticatedStudioApp(
                                     showUpdateDialog = true
                                     if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
                                         viewModel.checkForAppUpdates(manual = true)
+                                    } else if (state.appUpdate.hasUpdate && !state.appUpdate.hasIncomingReleaseNotes) {
+                                        viewModel.refreshUpdateReleaseNotesIfMissing()
                                     }
                                 },
                             )
@@ -1021,6 +1025,8 @@ private fun AuthenticatedStudioApp(
                     showUpdateDialog = true
                     if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
                         viewModel.checkForAppUpdates(manual = true)
+                    } else if (state.appUpdate.hasUpdate && !state.appUpdate.hasIncomingReleaseNotes) {
+                        viewModel.refreshUpdateReleaseNotesIfMissing()
                     }
                 },
                 onOpenWebApp = { rawUrl ->
@@ -1050,6 +1056,7 @@ private fun AuthenticatedStudioApp(
                 },
                 onCancelDownload = viewModel::cancelUpdateDownload,
                 onDismiss = { showUpdateDialog = false },
+                onRefreshNotes = viewModel::refreshUpdateReleaseNotesIfMissing,
             )
         } else {
             state.appUpdate.postUpdateNotice?.let { notice ->

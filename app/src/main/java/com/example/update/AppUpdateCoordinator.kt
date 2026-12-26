@@ -85,9 +85,16 @@ object AppUpdateCoordinator {
                     )
                 ) {
                     val existingApk = findMatchingDownloadedApk(appCtx, cached)
+                    val hydrated = if (existingApk != null) {
+                        enrichFromApkIfNeeded(cached, existingApk).also { updated ->
+                            if (updated != cached) prefs.saveCachedManifest(updated)
+                        }
+                    } else {
+                        cached
+                    }
                     _state.value = AppUpdateUiState(
                         status = if (existingApk != null) AppUpdateStatus.READY_TO_INSTALL else AppUpdateStatus.UPDATE_AVAILABLE,
-                        manifest = cached,
+                        manifest = hydrated,
                         downloadedApkPath = existingApk?.absolutePath,
                         lastCheckedAtMs = lastChecked,
                         changelogHistory = fullHistory,
@@ -282,7 +289,7 @@ object AppUpdateCoordinator {
         }
         val sizePart = manifest.formattedSize()?.let { " · $it" }.orEmpty()
         val sizeBadge = manifest.formattedSize()?.let { " ($it)" }.orEmpty()
-        val firstChange = manifest.displayChanges().firstOrNull()
+        val firstChange = manifest.displayChanges().firstOrNull { !AppChangelogParser.isGenericPlaceholder(it) }
         val body = if (!firstChange.isNullOrBlank()) {
             "$firstChange$sizeBadge"
         } else {
@@ -302,10 +309,37 @@ object AppUpdateCoordinator {
         return posted
     }
 
+    suspend fun refreshReleaseNotesIfMissing(context: Context): Result<Boolean> {
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        val current = _state.value
+        if (!current.hasUpdate || current.hasIncomingReleaseNotes || current.isRefreshingReleaseNotes) {
+            return Result.success(current.hasUpdate)
+        }
+        val manifest = current.manifest ?: return Result.success(false)
+        val existingApk = current.downloadedApkPath?.let { File(it) }?.takeIf { it.exists() }
+            ?: findMatchingDownloadedApk(appCtx, manifest)
+        if (existingApk != null) {
+            val fromApk = enrichFromApkIfNeeded(manifest, existingApk)
+            if (fromApk.hasSpecificReleaseNotes()) {
+                prefs.saveCachedManifest(fromApk)
+                _state.update { it.copy(manifest = fromApk, downloadedApkPath = existingApk.absolutePath) }
+                return Result.success(true)
+            }
+        }
+        return checkForUpdates(
+            context = appCtx,
+            force = true,
+            allowNotification = false,
+            preserveExistingOnError = true,
+        )
+    }
+
     suspend fun checkForUpdates(
         context: Context,
         force: Boolean = false,
         allowNotification: Boolean = true,
+        preserveExistingOnError: Boolean = false,
     ): Result<Boolean> {
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
@@ -323,30 +357,49 @@ object AppUpdateCoordinator {
         }
 
         val previousState = _state.value
-        val shouldShowChecking = force || previousState.status in setOf(
+        val silentRefresh = preserveExistingOnError && previousState.hasUpdate
+        val shouldShowChecking = !silentRefresh && (force || previousState.status in setOf(
             AppUpdateStatus.IDLE,
             AppUpdateStatus.UP_TO_DATE,
             AppUpdateStatus.ERROR,
-        )
+        ))
         if (shouldShowChecking) {
             _state.update { it.copy(status = AppUpdateStatus.CHECKING, errorMessage = null) }
+        } else if (silentRefresh) {
+            _state.update { it.copy(isRefreshingReleaseNotes = true) }
         }
 
         val result = AppUpdateClient.fetchManifest(appCtx)
         return result.fold(
-            onSuccess = { manifest ->
+            onSuccess = { fetchedManifest ->
                 val checkedAt = System.currentTimeMillis()
                 prefs.saveLastCheckedAtMs(checkedAt)
                 val available = AppUpdateVersionComparator.isUpdateAvailable(
-                    manifest = manifest,
+                    manifest = fetchedManifest,
                     installedVersionName = BuildConfig.VERSION_NAME,
                     installedBuildTimestampMs = BuildConfig.BUILD_TIMESTAMP_MS,
                     lastInstalledRemoteUpdatedAtMs = prefs.loadLastInstalledRemoteUpdatedAtMs(),
                     installedVersionCode = BuildConfig.VERSION_CODE,
                 )
                 if (available) {
-                    prefs.saveCachedManifest(manifest)
-                    val existingApk = findMatchingDownloadedApk(appCtx, manifest)
+                    val prevManifest = previousState.manifest
+                    val sameUpdate = prevManifest != null && prevManifest.fingerprint == fetchedManifest.fingerprint
+                    val mergedManifest = if (sameUpdate && prevManifest.hasSpecificReleaseNotes() && !fetchedManifest.hasSpecificReleaseNotes()) {
+                        fetchedManifest.enrichWith(
+                            rawNotes = prevManifest.releaseNotes,
+                            directChanges = prevManifest.changelog,
+                            entries = prevManifest.changelogEntries,
+                        )
+                    } else {
+                        fetchedManifest
+                    }
+                    val existingApk = findMatchingDownloadedApk(appCtx, mergedManifest)
+                    val finalManifest = if (existingApk != null) {
+                        enrichFromApkIfNeeded(mergedManifest, existingApk)
+                    } else {
+                        mergedManifest
+                    }
+                    prefs.saveCachedManifest(finalManifest)
                     val nextStatus = when {
                         existingApk != null && ApkInstaller.canRequestPackageInstalls(appCtx) ->
                             AppUpdateStatus.READY_TO_INSTALL
@@ -356,19 +409,20 @@ object AppUpdateCoordinator {
                     _state.update {
                         it.copy(
                             status = nextStatus,
-                            manifest = manifest,
+                            manifest = finalManifest,
                             downloadedApkPath = existingApk?.absolutePath,
                             lastCheckedAtMs = checkedAt,
                             errorMessage = null,
+                            isRefreshingReleaseNotes = false,
                         )
                     }
                     if (allowNotification) {
-                        maybeNotifyUpdateAvailable(appCtx, manifest)
+                        maybeNotifyUpdateAvailable(appCtx, finalManifest)
                     }
                 } else {
                     prefs.saveCachedManifest(null)
                     ApkInstaller.cleanupCachedApks(appCtx)
-                    val remoteInstalledEntry = manifest.toChangelogEntry(ChangelogSource.INSTALLED_HISTORY)
+                    val remoteInstalledEntry = fetchedManifest.toChangelogEntry(ChangelogSource.INSTALLED_HISTORY)
                     val remoteMatchesInstalled = remoteInstalledEntry != null && (
                         remoteInstalledEntry.normalizedVersion == AppChangelogParser.normalizeVersion(BuildConfig.VERSION_NAME) ||
                             (remoteInstalledEntry.versionCode != null && remoteInstalledEntry.versionCode == BuildConfig.VERSION_CODE)
@@ -394,6 +448,7 @@ object AppUpdateCoordinator {
                             lastCheckedAtMs = checkedAt,
                             errorMessage = null,
                             changelogHistory = updatedHistory,
+                            isRefreshingReleaseNotes = false,
                         )
                     }
                 }
@@ -406,15 +461,18 @@ object AppUpdateCoordinator {
                     !err.message.isNullOrBlank() -> "Update check failed: ${err.message}"
                     else -> "Could not reach update server."
                 }
-                if (force) {
+                if (silentRefresh) {
+                    _state.update { it.copy(isRefreshingReleaseNotes = false) }
+                } else if (force) {
                     _state.update {
                         it.copy(
                             status = AppUpdateStatus.ERROR,
                             errorMessage = friendlyError,
+                            isRefreshingReleaseNotes = false,
                         )
                     }
                 } else {
-                    _state.value = previousState
+                    _state.value = previousState.copy(isRefreshingReleaseNotes = false)
                 }
                 Result.failure(err)
             },
@@ -464,12 +522,18 @@ object AppUpdateCoordinator {
 
             result.fold(
                 onSuccess = { apkFile ->
+                    val enrichedManifest = enrichFromApkIfNeeded(manifest, apkFile)
+                    if (enrichedManifest != manifest) {
+                        prefs.saveCachedManifest(enrichedManifest)
+                        _state.update { it.copy(manifest = enrichedManifest) }
+                    }
                     if (ApkInstaller.canRequestPackageInstalls(appCtx)) {
-                        recordPendingAndLaunch(appCtx, manifest, apkFile)
+                        recordPendingAndLaunch(appCtx, enrichedManifest, apkFile)
                     } else {
                         _state.update {
                             it.copy(
                                 status = AppUpdateStatus.NEEDS_INSTALL_PERMISSION,
+                                manifest = enrichedManifest,
                                 downloadedApkPath = apkFile.absolutePath,
                                 downloadBytesRead = apkFile.length(),
                                 downloadTotalBytes = maxOf(it.downloadTotalBytes, apkFile.length()),
@@ -596,6 +660,22 @@ object AppUpdateCoordinator {
                 )
             }
         }
+    }
+
+    internal fun enrichFromApkIfNeeded(manifest: ApkUpdateManifest, apkFile: File): ApkUpdateManifest {
+        if (manifest.hasSpecificReleaseNotes()) return manifest
+        val apkEntries = AppUpdateClient.readChangelogFromApk(apkFile)
+        if (apkEntries.isEmpty()) return manifest
+        val matched = AppChangelogParser.findMatchingEntry(
+            entries = apkEntries,
+            version = manifest.parsedVersion?.toString() ?: manifest.tagName ?: manifest.releaseName,
+            versionCode = manifest.parsedBuildCode,
+        ) ?: apkEntries.firstOrNull { AppChangelogParser.hasSpecificChanges(it.changes) }
+            ?: return manifest
+        return manifest.enrichWith(
+            directChanges = matched.changes,
+            entries = listOf(matched),
+        )
     }
 
     private fun findMatchingDownloadedApk(appCtx: Context, manifest: ApkUpdateManifest): File? {

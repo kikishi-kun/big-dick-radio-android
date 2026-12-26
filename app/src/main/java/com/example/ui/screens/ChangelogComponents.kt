@@ -15,9 +15,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -47,9 +49,21 @@ fun IncomingUpdateChangelogCard(
     manifest: ApkUpdateManifest,
     accent: Color,
     modifier: Modifier = Modifier,
+    isLoadingNotes: Boolean = false,
+    onRefreshNotes: (() -> Unit)? = null,
 ) {
     val entries = manifest.changelogEntries
     val directChanges = manifest.displayChanges()
+    val hasSpecificNotes = manifest.hasSpecificReleaseNotes()
+    val matchedSingleTitle = if (entries.size == 1) {
+        entries.first().title?.takeIf { title ->
+            title.isNotBlank() &&
+                !title.equals(manifest.releaseName, ignoreCase = true) &&
+                !title.equals(manifest.displayVersionOrRelease(), ignoreCase = true)
+        }
+    } else {
+        null
+    }
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = CarbonChip,
@@ -84,18 +98,60 @@ fun IncomingUpdateChangelogCard(
                         }
                     }
                 }
-                directChanges.isNotEmpty() -> {
+                hasSpecificNotes && directChanges.isNotEmpty() -> {
+                    matchedSingleTitle?.let { title ->
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary,
+                        )
+                    }
                     directChanges.forEach { line ->
                         ChangelogBulletRow(text = line, bulletColor = accent)
                     }
                 }
+                isLoadingNotes -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = accent,
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            text = "Loading release notes…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                        )
+                    }
+                }
                 else -> {
                     Text(
-                        text = manifest.message?.takeIf { it.isNotBlank() }
-                            ?: "Includes the latest Big Dick Radio fixes and improvements.",
+                        text = manifest.message?.takeIf { it.isNotBlank() && !AppChangelogParser.isGenericPlaceholder(it) }
+                            ?: "Release notes haven't been published for this build yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                     )
+                    if (onRefreshNotes != null) {
+                        TextButton(
+                            onClick = onRefreshNotes,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("update_refresh_notes_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh release notes",
+                                tint = accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Refresh release notes", color = accent)
+                        }
+                    }
                 }
             }
         }
