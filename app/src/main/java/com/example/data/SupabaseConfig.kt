@@ -28,8 +28,14 @@ object SupabaseConfig {
     val supabaseKey: String
         get() {
             val raw = runCatching { BuildConfig.SUPABASE_PUBLISHABLE_KEY }.getOrDefault("").trim()
-            return raw.ifBlank { DEFAULT_SUPABASE_PUBLISHABLE_KEY }
+            return if (isPlaceholderValue(raw)) DEFAULT_SUPABASE_PUBLISHABLE_KEY else raw
         }
+
+    private fun isPlaceholderValue(raw: String): Boolean {
+        if (raw.isBlank()) return true
+        val upper = raw.uppercase(Locale.US)
+        return upper.startsWith("YOUR_") || upper.startsWith("MY_") || upper.contains("PLACEHOLDER")
+    }
 
     val supabaseHost: String
         get() = runCatching { URI(supabaseUrl).host }.getOrNull().orEmpty().ifBlank { supabaseUrl }
@@ -50,7 +56,7 @@ object SupabaseConfig {
 
     internal fun isSafeBaseUrl(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
-        if (trimmed.isBlank() || trimmed.contains("YOUR_BACKEND_API_URL") || trimmed.contains("placeholder.supabase.co")) {
+        if (isPlaceholderValue(trimmed) || trimmed.contains("placeholder.supabase.co")) {
             return false
         }
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
