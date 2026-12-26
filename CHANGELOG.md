@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.16 (build 66) — 2026-12-26
+- feat(status): add Discord-style status bar, picker, and status manager
+
 ## v5.15 (build 65) — 2026-12-26
 - fix(config): fall back to default Supabase key when .env.example placeholder is used
 

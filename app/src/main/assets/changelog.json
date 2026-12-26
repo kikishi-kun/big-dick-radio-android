@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.16",
+    "versionCode": 66,
+    "date": "2026-12-26",
+    "changes": [
+      "feat(status): add Discord-style status bar, picker, and status manager"
+    ]
+  },
+  {
     "version": "5.15",
     "versionCode": 65,
     "date": "2026-12-26",
