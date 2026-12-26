@@ -903,6 +903,7 @@ object SupabaseClient {
                 )
             }
         }
+        insertedRaw
     }
 
     suspend fun playQueueItem(context: Context, remoteQueueId: String): Result<Unit> = runApi {
