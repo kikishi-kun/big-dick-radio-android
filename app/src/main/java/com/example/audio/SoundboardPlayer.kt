@@ -13,6 +13,7 @@ data class SoundboardPlaybackState(
 ) {
     val isPlayingBigDick: Boolean get() = kind == SoundboardKind.BIG_DICK && clipId != null
     val isPlayingImPissed: Boolean get() = kind == SoundboardKind.IM_PISSED && clipId != null
+    val isPlayingGoodMorning: Boolean get() = kind == SoundboardKind.GOOD_MORNING && clipId != null
 }
 
 /**
@@ -30,6 +31,7 @@ class SoundboardPlayer(private val appContext: Context) {
         val volume = when (clip.kind) {
             SoundboardKind.BIG_DICK -> SoundboardCatalog.BIG_DICK_VOLUME
             SoundboardKind.IM_PISSED -> SoundboardCatalog.IM_PISSED_VOLUME
+            SoundboardKind.GOOD_MORNING -> SoundboardCatalog.GOOD_MORNING_VOLUME
         }
         try {
             val afd = appContext.assets.openFd(clip.assetPath)

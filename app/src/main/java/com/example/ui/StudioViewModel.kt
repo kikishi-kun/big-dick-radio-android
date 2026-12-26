@@ -284,6 +284,7 @@ class StudioViewModel(
     private val seenSoundboardIds = LinkedHashSet<String>()
     private var lastBigDickClipId: String? = null
     private var lastImPissedClipId: String? = null
+    private var lastGoodMorningClipId: String? = null
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -1111,6 +1112,31 @@ class StudioViewModel(
                                         }
                                     }
                                 }
+                                "good_morning" -> {
+                                    val eventId = payload.optString("id")
+                                    if (eventId.isBlank() || markSoundboardSeen(eventId)) {
+                                        val clip = SoundboardCatalog.findClip(
+                                            SoundboardKind.GOOD_MORNING,
+                                            payload.optString("clipId"),
+                                        )
+                                        lastGoodMorningClipId = clip.id
+                                        soundboardPlayer.play(clip)
+                                        val who = payload.optString("displayName").ifBlank { "Room member" }
+                                        val isOwn = payload.optString("userId") == remoteUserId
+                                        _toast.value = if (isOwn) {
+                                            "${clip.emoji} HEY NOW! GOOD MORNING! · “${clip.quote}”"
+                                        } else {
+                                            "${clip.emoji} $who says GOOD MORNING! · “${clip.quote}”"
+                                        }
+                                        dispatchRoomAlert(
+                                            kind = NotificationKind.SOUNDBOARD_ALERTS,
+                                            title = "Soundboard alert",
+                                            body = "$who says good morning! · ${clip.label}",
+                                            dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
+                                            isOwnAction = isOwn,
+                                        )
+                                    }
+                                }
                                 "big_dick" -> handleBigDickPayload(payload)
                                 "notifications" -> {
                                     val title = payload.optString("title").ifBlank { "Room update" }
@@ -1540,6 +1566,34 @@ class StudioViewModel(
         activeRealtime?.sendRoomBroadcast(
             channel = "im_pissed",
             event = "im_pissed",
+            payload = payload,
+        )
+    }
+
+    fun triggerGoodMorning(clipId: String? = null) {
+        if (!hasAuthorizedSession()) return
+        val clip = if (!clipId.isNullOrBlank()) {
+            SoundboardCatalog.findClip(SoundboardKind.GOOD_MORNING, clipId)
+        } else {
+            SoundboardCatalog.pickNextClip(SoundboardKind.GOOD_MORNING, lastGoodMorningClipId)
+        }
+        lastGoodMorningClipId = clip.id
+        val eventId = "${System.currentTimeMillis()}-${(100000..999999).random()}"
+        markSoundboardSeen(eventId)
+        soundboardPlayer.play(clip)
+        _toast.value = "${clip.emoji} HEY NOW! GOOD MORNING! · “${clip.quote}”"
+
+        val me = uiState.value.activeUser
+        val payload = JSONObject()
+            .put("id", eventId)
+            .put("clipId", clip.id)
+            .put("userId", remoteUserId ?: me.id)
+            .put("displayName", uiState.value.displayNameOf(me))
+            .put("context", "radio")
+            .put("at", System.currentTimeMillis())
+        activeRealtime?.sendRoomBroadcast(
+            channel = "good_morning",
+            event = "good_morning",
             payload = payload,
         )
     }

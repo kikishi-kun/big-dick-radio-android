@@ -33,6 +33,17 @@ class SoundboardCatalogTest {
     }
 
     @Test
+    fun goodMorningCatalogMatchesAssetsAndHasUniqueIds() {
+        val clips = SoundboardCatalog.GOOD_MORNING_CLIPS
+        assertEquals(9, clips.size)
+        assertEquals(clips.size, clips.map { it.id }.toSet().size)
+        clips.forEach { clip ->
+            assertEquals(SoundboardKind.GOOD_MORNING, clip.kind)
+            assertTrue("Missing asset ${clip.assetPath}", File("src/main/assets/${clip.assetPath}").exists())
+        }
+    }
+
+    @Test
     fun findClipReturnsMatchOrFallsBackToFirst() {
         assertEquals(
             "going-big-dick",
@@ -43,12 +54,20 @@ class SoundboardCatalogTest {
             SoundboardCatalog.findClip(SoundboardKind.IM_PISSED, "fuck-you-bloody").id,
         )
         assertEquals(
+            "hey-now-triple",
+            SoundboardCatalog.findClip(SoundboardKind.GOOD_MORNING, "hey-now-triple").id,
+        )
+        assertEquals(
             SoundboardCatalog.BIG_DICK_CLIPS.first().id,
             SoundboardCatalog.findClip(SoundboardKind.BIG_DICK, "missing-id").id,
         )
         assertEquals(
             SoundboardCatalog.IM_PISSED_CLIPS.first().id,
             SoundboardCatalog.findClip(SoundboardKind.IM_PISSED, null).id,
+        )
+        assertEquals(
+            SoundboardCatalog.GOOD_MORNING_CLIPS.first().id,
+            SoundboardCatalog.findClip(SoundboardKind.GOOD_MORNING, "unknown").id,
         )
     }
 
@@ -66,6 +85,12 @@ class SoundboardCatalogTest {
             val next = SoundboardCatalog.pickNextClip(SoundboardKind.IM_PISSED, prevIp, rng)
             assertNotEquals(prevIp, next.id)
             prevIp = next.id
+        }
+        var prevGm = SoundboardCatalog.GOOD_MORNING_CLIPS.first().id
+        repeat(20) {
+            val next = SoundboardCatalog.pickNextClip(SoundboardKind.GOOD_MORNING, prevGm, rng)
+            assertNotEquals(prevGm, next.id)
+            prevGm = next.id
         }
     }
 }

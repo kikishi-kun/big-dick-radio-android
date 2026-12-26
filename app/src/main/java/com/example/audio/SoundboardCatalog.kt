@@ -5,6 +5,7 @@ import kotlin.random.Random
 enum class SoundboardKind(val key: String) {
     BIG_DICK("big_dick"),
     IM_PISSED("im_pissed"),
+    GOOD_MORNING("good_morning"),
 }
 
 data class SoundboardClip(
@@ -17,12 +18,14 @@ data class SoundboardClip(
 )
 
 /**
- * 1:1 mirror of the web app's "Going Big Dick" (13 clips) and "I'm Pissed" (22 clips)
- * soundboard catalogs, backed by the bundled MP3s in `assets/sounds/`.
+ * 1:1 mirror of the web app's "Going Big Dick" (13 clips), "I'm Pissed" (22 clips),
+ * and "Good Morning" Howard Stern (9 clips) soundboard catalogs, backed by the bundled
+ * MP3s in `assets/sounds/`.
  */
 object SoundboardCatalog {
     const val BIG_DICK_VOLUME = 0.82f
     const val IM_PISSED_VOLUME = 0.85f
+    const val GOOD_MORNING_VOLUME = 0.85f
 
     val BIG_DICK_CLIPS: List<SoundboardClip> = listOf(
         SoundboardClip(
@@ -310,9 +313,85 @@ object SoundboardCatalog {
         ),
     )
 
+    val GOOD_MORNING_CLIPS: List<SoundboardClip> = listOf(
+        SoundboardClip(
+            id = "hey-now-classic",
+            label = "Hey Now! (Classic)",
+            quote = "Hey now.",
+            emoji = "☀️",
+            assetPath = "sounds/good-morning/hey-now-classic.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "hey-now-smooth",
+            label = "Hey Now! (Smooth)",
+            quote = "Hey now!",
+            emoji = "🎙️",
+            assetPath = "sounds/good-morning/hey-now-smooth.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "hey-now-everybody",
+            label = "Hey Now, Everybody!",
+            quote = "Hey now, everybody!",
+            emoji = "👋",
+            assetPath = "sounds/good-morning/hey-now-everybody.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "hey-now-triple",
+            label = "Hey Now! (x3)",
+            quote = "Hey now! Hey now, hey now!",
+            emoji = "🔥",
+            assetPath = "sounds/good-morning/hey-now-triple.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "hey-now-deep",
+            label = "Hey Naaaow! (Deep)",
+            quote = "Hey now!",
+            emoji = "😎",
+            assetPath = "sounds/good-morning/hey-now-deep.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "hey-now-drawn-out",
+            label = "Hey Nooooowww!",
+            quote = "Hey nooooowww!",
+            emoji = "🤘",
+            assetPath = "sounds/good-morning/hey-now-drawn-out.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "good-morning-yes",
+            label = "Good Morning Everybody, Yes!",
+            quote = "Good morning everybody, yes!",
+            emoji = "🌅",
+            assetPath = "sounds/good-morning/good-morning-yes.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "good-morning-everybody",
+            label = "Let's Go! Good Morning!",
+            quote = "And let's go! Good morning everybody!",
+            emoji = "⚡",
+            assetPath = "sounds/good-morning/good-morning-everybody.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+        SoundboardClip(
+            id = "good-morning-yeah",
+            label = "Yeah! Good Morning Everybody!",
+            quote = "Yeah! Good morning everybody!",
+            emoji = "☕",
+            assetPath = "sounds/good-morning/good-morning-yeah.mp3",
+            kind = SoundboardKind.GOOD_MORNING,
+        ),
+    )
+
     fun clipsFor(kind: SoundboardKind): List<SoundboardClip> = when (kind) {
         SoundboardKind.BIG_DICK -> BIG_DICK_CLIPS
         SoundboardKind.IM_PISSED -> IM_PISSED_CLIPS
+        SoundboardKind.GOOD_MORNING -> GOOD_MORNING_CLIPS
     }
 
     fun findClip(kind: SoundboardKind, id: String?): SoundboardClip {

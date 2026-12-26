@@ -926,6 +926,7 @@ private fun AuthenticatedStudioApp(
                         soundboardState = soundboardState,
                         onTriggerBigDick = viewModel::triggerBigDick,
                         onTriggerImPissed = viewModel::triggerImPissed,
+                        onTriggerGoodMorning = viewModel::triggerGoodMorning,
                     )
                     RoomTab.RADIO -> RadioScreen(
                         state = state,

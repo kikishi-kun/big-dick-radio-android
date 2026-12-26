@@ -123,6 +123,7 @@ fun HomeScreen(
     soundboardState: SoundboardPlaybackState = SoundboardPlaybackState(),
     onTriggerBigDick: (String?) -> Unit = {},
     onTriggerImPissed: (String?) -> Unit = {},
+    onTriggerGoodMorning: (String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     var showAddDialog by remember { mutableStateOf(false) }
@@ -139,7 +140,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Soundboard Quick Buttons above the video player (mirrors web Going Big Dick & I'm Pissed)
+        // Soundboard Quick Buttons above the video player (mirrors web Going Big Dick, I'm Pissed & Good Morning)
         item {
             SoundboardBar(
                 soundboardState = soundboardState,
@@ -147,6 +148,8 @@ fun HomeScreen(
                 onPickBigDick = { pickerKind = SoundboardKind.BIG_DICK },
                 onTriggerImPissed = { onTriggerImPissed(null) },
                 onPickImPissed = { pickerKind = SoundboardKind.IM_PISSED },
+                onTriggerGoodMorning = { onTriggerGoodMorning(null) },
+                onPickGoodMorning = { pickerKind = SoundboardKind.GOOD_MORNING },
             )
         }
 
@@ -563,6 +566,7 @@ fun HomeScreen(
                 when (kind) {
                     SoundboardKind.BIG_DICK -> onTriggerBigDick(clipId)
                     SoundboardKind.IM_PISSED -> onTriggerImPissed(clipId)
+                    SoundboardKind.GOOD_MORNING -> onTriggerGoodMorning(clipId)
                 }
             },
         )
@@ -697,45 +701,68 @@ private fun SoundboardBar(
     onPickBigDick: () -> Unit,
     onTriggerImPissed: () -> Unit,
     onPickImPissed: () -> Unit,
+    onTriggerGoodMorning: () -> Unit,
+    onPickGoodMorning: () -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("soundboard_bar"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SplitSoundboardButton(
+                emoji = "⚔️",
+                label = "Big Dick",
+                contentColor = Color(0xFF09090B),
+                gradient = Brush.horizontalGradient(
+                    listOf(Color(0xFFF59E0B), Color(0xFFF97316), Color(0xFFEF4444))
+                ),
+                chevronBackground = Color(0xFFDC2626),
+                borderColor = if (soundboardState.isPlayingBigDick) Color(0xFFFCD34D) else Color(0x80FBBF24),
+                isPlaying = soundboardState.isPlayingBigDick,
+                onClick = onTriggerBigDick,
+                onOpenPicker = onPickBigDick,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("soundboard_big_dick_btn"),
+            )
+            SplitSoundboardButton(
+                emoji = "🤬",
+                label = "I'm Pissed",
+                contentColor = Color.White,
+                gradient = Brush.horizontalGradient(
+                    listOf(Color(0xFFDC2626), Color(0xFFE11D48), Color(0xFFC026D3))
+                ),
+                chevronBackground = Color(0xFFA21CAF),
+                borderColor = if (soundboardState.isPlayingImPissed) Color(0xFFFDA4AF) else Color(0x80FB7185),
+                isPlaying = soundboardState.isPlayingImPissed,
+                onClick = onTriggerImPissed,
+                onOpenPicker = onPickImPissed,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("soundboard_im_pissed_btn"),
+            )
+        }
         SplitSoundboardButton(
-            emoji = "⚔️",
-            label = "Big Dick",
+            emoji = "☀️",
+            label = "Good Morning · Howard Stern",
             contentColor = Color(0xFF09090B),
             gradient = Brush.horizontalGradient(
-                listOf(Color(0xFFF59E0B), Color(0xFFF97316), Color(0xFFEF4444))
+                listOf(Color(0xFFF59E0B), Color(0xFFF97316), Color(0xFFEAB308))
             ),
-            chevronBackground = Color(0xFFDC2626),
-            borderColor = if (soundboardState.isPlayingBigDick) Color(0xFFFCD34D) else Color(0x80FBBF24),
-            isPlaying = soundboardState.isPlayingBigDick,
-            onClick = onTriggerBigDick,
-            onOpenPicker = onPickBigDick,
+            chevronBackground = Color(0xFFD97706),
+            borderColor = if (soundboardState.isPlayingGoodMorning) Color(0xFFFDE68A) else Color(0x99FCD34D),
+            isPlaying = soundboardState.isPlayingGoodMorning,
+            onClick = onTriggerGoodMorning,
+            onOpenPicker = onPickGoodMorning,
             modifier = Modifier
-                .weight(1f)
-                .testTag("soundboard_big_dick_btn"),
-        )
-        SplitSoundboardButton(
-            emoji = "🤬",
-            label = "I'm Pissed",
-            contentColor = Color.White,
-            gradient = Brush.horizontalGradient(
-                listOf(Color(0xFFDC2626), Color(0xFFE11D48), Color(0xFFC026D3))
-            ),
-            chevronBackground = Color(0xFFA21CAF),
-            borderColor = if (soundboardState.isPlayingImPissed) Color(0xFFFDA4AF) else Color(0x80FB7185),
-            isPlaying = soundboardState.isPlayingImPissed,
-            onClick = onTriggerImPissed,
-            onOpenPicker = onPickImPissed,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("soundboard_im_pissed_btn"),
+                .fillMaxWidth()
+                .testTag("soundboard_good_morning_btn"),
         )
     }
 }
@@ -817,11 +844,31 @@ private fun SoundboardTriggerPickerDialog(
     onDismiss: () -> Unit,
     onTrigger: (String?) -> Unit,
 ) {
-    val isBigDick = kind == SoundboardKind.BIG_DICK
     val clips = remember(kind) { SoundboardCatalog.clipsFor(kind) }
-    val accent = if (isBigDick) Color(0xFFFBBF24) else Color(0xFFFB7185)
-    val accentBg = if (isBigDick) Color(0x26F59E0B) else Color(0x26E11D48)
-    val title = if (isBigDick) "⚔️ Going Big Dick — ${clips.size} Triggers" else "🤬 I'm Pissed — ${clips.size} Triggers"
+    val accent = when (kind) {
+        SoundboardKind.BIG_DICK -> Color(0xFFFBBF24)
+        SoundboardKind.IM_PISSED -> Color(0xFFFB7185)
+        SoundboardKind.GOOD_MORNING -> Color(0xFFFCD34D)
+    }
+    val accentBg = when (kind) {
+        SoundboardKind.BIG_DICK -> Color(0x26F59E0B)
+        SoundboardKind.IM_PISSED -> Color(0x26E11D48)
+        SoundboardKind.GOOD_MORNING -> Color(0x26EAB308)
+    }
+    val title = when (kind) {
+        SoundboardKind.BIG_DICK -> "⚔️ Going Big Dick — ${clips.size} Triggers"
+        SoundboardKind.IM_PISSED -> "🤬 I'm Pissed — ${clips.size} Triggers"
+        SoundboardKind.GOOD_MORNING -> "☀️ Good Morning — ${clips.size} Drops"
+    }
+    val confirmBg = when (kind) {
+        SoundboardKind.BIG_DICK -> Color(0xFFF97316)
+        SoundboardKind.IM_PISSED -> Color(0xFFE11D48)
+        SoundboardKind.GOOD_MORNING -> Color(0xFFF59E0B)
+    }
+    val confirmFg = when (kind) {
+        SoundboardKind.BIG_DICK, SoundboardKind.GOOD_MORNING -> Color(0xFF09090B)
+        SoundboardKind.IM_PISSED -> Color.White
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -921,8 +968,8 @@ private fun SoundboardTriggerPickerDialog(
             Button(
                 onClick = { onTrigger(null) },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isBigDick) Color(0xFFF97316) else Color(0xFFE11D48),
-                    contentColor = if (isBigDick) Color(0xFF09090B) else Color.White,
+                    containerColor = confirmBg,
+                    contentColor = confirmFg,
                 ),
             ) {
                 Icon(
