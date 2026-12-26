@@ -1479,6 +1479,12 @@ class StudioViewModel(
         _queueSort.value = mode
     }
 
+    fun pauseVideoLocally() {
+        if (!_isVideoPlaying.value) return
+        _isVideoPlaying.value = false
+        userPausedPlaybackKey = _videoSync.value.playbackKey.ifBlank { "local_pause" }
+    }
+
     fun toggleVideoPlayback() {
         if (!hasAuthorizedSession()) return
         val nextPlaying = !_isVideoPlaying.value

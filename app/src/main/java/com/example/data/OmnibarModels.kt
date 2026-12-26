@@ -53,7 +53,7 @@ object OmnibarSearchEngine {
     val OMNIBAR_TABS: List<OmnibarTabTarget> = listOf(
         OmnibarTabTarget("home", "Home & Watch Player", "home watch video player queue youtube stage"),
         OmnibarTabTarget("radio", "Radio Studio", "radio music stations fm live sleep timer"),
-        OmnibarTabTarget("chat", "Live Chat & Recommendations", "chat messages recommendations"),
+        OmnibarTabTarget("chat", "Live Chat", "chat messages"),
         OmnibarTabTarget("lounge", "Lounge & Party", "lounge party drinks beer water meals sleep status"),
         OmnibarTabTarget("rumble", "Radio Rumble Arena", "rumble fight arena bet buzz bucks game"),
     )

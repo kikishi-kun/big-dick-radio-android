@@ -92,7 +92,7 @@ data class RumbleMatchEntity(
 data class RoomStateEntity(
     @PrimaryKey val id: Int = 1,
     val activeUserId: String = RoomUser.RAFAEL.id,
-    val partyMode: Boolean = false,
+    val partyMode: Boolean = true,
     val christmasMode: Boolean = false,
     val ffxivMode: Boolean = false,
     val currentQueueId: Long? = null,

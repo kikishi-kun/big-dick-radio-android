@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.graphics.Rect as AndroidRect
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
@@ -41,7 +43,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -58,9 +59,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -104,7 +108,6 @@ fun HomeScreen(
     state: StudioUiState,
     onTogglePlayback: () -> Unit,
     onNextVideo: () -> Unit,
-    onReact: (kind: String, emoji: String) -> Unit,
     onSortChange: (QueueSortMode) -> Unit,
     onVote: (QueueItemEntity, Int) -> Unit,
     onPlayItem: (QueueItemEntity) -> Unit,
@@ -113,6 +116,10 @@ fun HomeScreen(
     onOpenRadio: () -> Unit,
     onResyncVideo: () -> Unit = {},
     onVideoEnded: () -> Unit = {},
+    isPipSupported: Boolean = false,
+    onEnterPip: () -> Unit = {},
+    onVideoBoundsChanged: (AndroidRect) -> Unit = {},
+    stageVideoContent: (@Composable (Modifier) -> Unit)? = null,
     soundboardState: SoundboardPlaybackState = SoundboardPlaybackState(),
     onTriggerBigDick: (String?) -> Unit = {},
     onTriggerImPissed: (String?) -> Unit = {},
@@ -157,21 +164,40 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
+                            .onGloballyPositioned { coords ->
+                                if (coords.isAttached) {
+                                    val bounds = coords.boundsInWindow()
+                                    if (bounds.width > 0f && bounds.height > 0f) {
+                                        onVideoBoundsChanged(
+                                            AndroidRect(
+                                                bounds.left.toInt(),
+                                                bounds.top.toInt(),
+                                                bounds.right.toInt(),
+                                                bounds.bottom.toInt(),
+                                            )
+                                        )
+                                    }
+                                }
+                            },
                     ) {
                         if (state.isVideoPlaying && current != null) {
-                            val effectivePlaybackKey = remember(current.id, current.url, state.videoSync.playbackKey) {
-                                state.videoSync.playbackKey.ifBlank { "${current.id}|${current.url}|${current.playedAt ?: 0L}" }
+                            if (stageVideoContent != null) {
+                                stageVideoContent(Modifier.fillMaxSize())
+                            } else {
+                                val effectivePlaybackKey = remember(current.id, current.url, state.videoSync.playbackKey) {
+                                    state.videoSync.playbackKey.ifBlank { "${current.id}|${current.url}|${current.playedAt ?: 0L}" }
+                                }
+                                val targetPositionSec = state.videoSync.computeTargetPositionSeconds(state.nowMs)
+                                StageVideoPlayer(
+                                    url = current.url,
+                                    title = current.title,
+                                    playbackKey = effectivePlaybackKey,
+                                    startPositionSeconds = targetPositionSec,
+                                    syncRevision = state.videoSync.syncRevision,
+                                    onVideoEnded = onVideoEnded,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
-                            val targetPositionSec = state.videoSync.computeTargetPositionSeconds(state.nowMs)
-                            StageVideoPlayer(
-                                url = current.url,
-                                title = current.title,
-                                playbackKey = effectivePlaybackKey,
-                                startPositionSeconds = targetPositionSec,
-                                syncRevision = state.videoSync.syncRevision,
-                                onVideoEnded = onVideoEnded,
-                                modifier = Modifier.fillMaxSize(),
-                            )
                         } else {
                             Box(
                                 modifier = Modifier
@@ -343,6 +369,18 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.weight(1f))
                         if (current != null) {
+                            if (isPipSupported && state.isVideoPlaying) {
+                                IconButton(
+                                    onClick = onEnterPip,
+                                    modifier = Modifier.testTag("stage_pip_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                                        contentDescription = stringResource(R.string.pip_enter_description),
+                                        tint = StudioBlue,
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = onResyncVideo,
                                 modifier = Modifier.testTag("stage_resync_button"),
@@ -359,46 +397,6 @@ fun HomeScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open link externally", tint = StudioBlue)
                             }
-                        }
-                    }
-
-                    // Reaction Burst Strip (Laugh / Angry / Cry)
-                    if (current != null) {
-                        val toGo = (StudioCatalog.MIN_TOP_REACTIONS - current.totalReactions).coerceAtLeast(0)
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                ReactionButton("laugh", "😂", current.laughCount, Modifier.weight(1f)) {
-                                    onReact("laugh", "😂")
-                                }
-                                ReactionButton("angry", "😡", current.angryCount, Modifier.weight(1f)) {
-                                    onReact("angry", "😡")
-                                }
-                                ReactionButton("cry", "😭", current.cryCount, Modifier.weight(1f)) {
-                                    onReact("cry", "😭")
-                                }
-                            }
-                            LinearProgressIndicator(
-                                progress = { (current.totalReactions.toFloat() / StudioCatalog.MIN_TOP_REACTIONS).coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(3.dp)),
-                                color = if (toGo == 0) BeerAmber else StudioBlue,
-                                trackColor = CarbonChip,
-                            )
-                            Text(
-                                text = if (toGo == 0) "⭐ Qualified for Top Reacted Hall of Fame!" else "$toGo more reaction${if (toGo == 1) "" else "s"} to enter Top List",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (toGo == 0) BeerAmber else TextSecondary,
-                            )
                         }
                     }
                 }
@@ -568,34 +566,6 @@ fun HomeScreen(
                 }
             },
         )
-    }
-}
-
-@Composable
-private fun ReactionButton(
-    kind: String,
-    emoji: String,
-    count: Int,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        modifier = modifier
-            .clickable(onClick = onClick)
-            .testTag("reaction_btn_$kind"),
-        shape = RoundedCornerShape(12.dp),
-        color = CarbonChip,
-        border = BorderStroke(1.dp, CarbonBorder),
-    ) {
-        Row(
-            modifier = Modifier.padding(vertical = 12.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text = emoji, fontSize = 18.sp)
-            Spacer(Modifier.width(6.dp))
-            Text(text = "$count", style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-        }
     }
 }
 

@@ -1,9 +1,13 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
@@ -518,12 +522,16 @@ fun StageVideoPlayer(
     startPositionSeconds: Long = 0L,
     syncRevision: Long = 0L,
     onVideoEnded: (() -> Unit)? = null,
+    isInPipMode: Boolean = false,
+    keepAliveInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val parsed = remember(url, context.packageName) { VideoSourceParser.parse(url, context.packageName) }
     val latestOnVideoEnded by rememberUpdatedState(onVideoEnded)
+    val latestIsInPipMode by rememberUpdatedState(isInPipMode)
+    val latestKeepAliveInPip by rememberUpdatedState(keepAliveInPip)
     var isMutedByAutoplay by remember(playbackKey) { mutableStateOf(false) }
 
     if (parsed.embedUrl == null) {
@@ -620,11 +628,27 @@ fun StageVideoPlayer(
         }
     }
 
-    DisposableEffect(lifecycleOwner, webView) {
+    DisposableEffect(lifecycleOwner, webView, context) {
+        val hostActivity = context.findActivity()
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> webView.onResume()
-                Lifecycle.Event.ON_PAUSE -> webView.onPause()
+                Lifecycle.Event.ON_START,
+                Lifecycle.Event.ON_RESUME,
+                -> webView.onResume()
+                Lifecycle.Event.ON_PAUSE -> {
+                    val inPip = latestIsInPipMode ||
+                        latestKeepAliveInPip ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && hostActivity?.isInPictureInPictureMode == true)
+                    if (!inPip) {
+                        webView.onPause()
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && hostActivity?.isInPictureInPictureMode == true
+                    if (!inPip) {
+                        webView.onPause()
+                    }
+                }
                 else -> Unit
             }
         }
@@ -677,7 +701,7 @@ fun StageVideoPlayer(
                 .testTag("stage_video_player"),
         )
 
-        if (isMutedByAutoplay) {
+        if (isMutedByAutoplay && !isInPipMode) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -718,3 +742,13 @@ fun StageVideoPlayer(
         }
     }
 }
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+

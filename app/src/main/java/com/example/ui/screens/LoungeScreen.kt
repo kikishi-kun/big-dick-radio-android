@@ -33,7 +33,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,7 +64,6 @@ import com.example.ui.theme.CarbonChip
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.EmeraldLive
 import com.example.ui.theme.LiveRed
-import com.example.ui.theme.PartyMagenta
 import com.example.ui.theme.StudioBlue
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -74,7 +72,6 @@ import com.example.ui.theme.WaterBlue
 @Composable
 fun LoungeScreen(
     state: StudioUiState,
-    onToggleParty: () -> Unit,
     onAdjustDrinks: (RoomUser, Int) -> Unit,
     onAdjustWater: (RoomUser, Int) -> Unit,
     onToggleMeal: (RoomUser, Boolean) -> Unit,
@@ -100,40 +97,6 @@ fun LoungeScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Party Mode Banner Switch
-        item {
-            StudioCard(
-                borderColor = if (r.partyMode) PartyMagenta else CarbonBorder,
-                containerColor = if (r.partyMode) PartyMagenta.copy(alpha = 0.14f) else CarbonElevated,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (r.partyMode) "🪩 Party Mode ON" else "Party Mode",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (r.partyMode) PartyMagenta else TextPrimary,
-                        )
-                        Text(
-                            text = if (r.partyMode) "Neon accents active & beer toast ready." else "Toggle for neon glow & drink counter vibes.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TextSecondary,
-                        )
-                    }
-                    Switch(
-                        checked = r.partyMode,
-                        onCheckedChange = { onToggleParty() },
-                        modifier = Modifier.testTag("lounge_party_switch"),
-                    )
-                }
-            }
-        }
-
         // Beer Counter Card
         item {
             StudioCard(borderColor = BeerAmber.copy(alpha = 0.5f)) {

@@ -4,7 +4,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 class StudioRepository(private val dao: StudioDao) {
-    val roomState: Flow<RoomStateEntity> = dao.observeRoomState().map { it ?: RoomStateEntity() }
+    val roomState: Flow<RoomStateEntity> = dao.observeRoomState().map { (it ?: RoomStateEntity()).copy(partyMode = true) }
     val queueItems: Flow<List<QueueItemEntity>> = dao.observeQueue()
     val chatMessages: Flow<List<ChatMessageEntity>> = dao.observeChatMessages()
     val recommendations: Flow<List<RecommendationEntity>> = dao.observeRecommendations()
@@ -528,7 +528,7 @@ class StudioRepository(private val dao: StudioDao) {
             }
             cur.copy(
                 activeUserId = myUser?.id ?: cur.activeUserId,
-                partyMode = party?.partyMode ?: cur.partyMode,
+                partyMode = true,
                 rafaelDrinks = party?.drinkUser1 ?: cur.rafaelDrinks,
                 texasDrinks = party?.drinkUser2 ?: cur.texasDrinks,
                 currentQueueId = resolvedCurrentQueueId,

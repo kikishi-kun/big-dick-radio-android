@@ -7,4 +7,7 @@
     <string name="nav_lounge">Lounge</string>
     <string name="nav_rumble">Rumble</string>
     <string name="auth_sign_in_button">Sign in with Google</string>
+    <string name="pip_enter_description">Enter picture-in-picture</string>
+    <string name="pip_close_title">Close</string>
+    <string name="pip_close_description">Close picture-in-picture and pause video</string>
 </resources>

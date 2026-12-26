@@ -2,10 +2,23 @@ package com.example
 
 import android.Manifest
 import android.app.Application
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.graphics.drawable.Icon as AndroidIcon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Rational
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -76,8 +89,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +133,7 @@ import com.example.ui.components.MemberStatusBottomSheet
 import com.example.ui.components.MiniRadioPlayerBar
 import com.example.ui.components.OmnibarSearchOverlay
 import com.example.ui.components.ReactionBurstOverlay
+import com.example.ui.components.StageVideoPlayer
 import com.example.ui.components.StatusManagerSheet
 import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.AppUpdateHeaderTitle
@@ -151,6 +167,8 @@ import com.example.ui.theme.XmasCrimson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -169,13 +187,45 @@ enum class RoomTab(
 class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_UPDATE_DIALOG = "open_update_dialog"
+        const val ACTION_CLOSE_PIP = "com.example.action.CLOSE_PIP"
+        private const val REQUEST_CLOSE_PIP = 1042
     }
+
+    private val _isInPipMode = MutableStateFlow(false)
+    val isInPipModeFlow: StateFlow<Boolean> = _isInPipMode
+
+    private var shouldAutoEnterPip: Boolean = false
+    private var pipSourceRect: Rect? = null
+    private var exitedPipAwaitingStop: Boolean = false
+    var onPipClosedByUser: (() -> Unit)? = null
+
+    private val pipCloseReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_CLOSE_PIP) {
+                onPipClosedByUser?.invoke()
+                exitedPipAwaitingStop = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) {
+                    moveTaskToBack(true)
+                }
+            }
+        }
+    }
+
+    val isPipSupported: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SupabaseAuthManager.ensureInitialized(this)
         handleAuthIntent(intent)
         handleUpdateIntent(intent)
+        ContextCompat.registerReceiver(
+            this,
+            pipCloseReceiver,
+            IntentFilter(ACTION_CLOSE_PIP),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -185,6 +235,97 @@ class MainActivity : ComponentActivity() {
                 AppEntry()
             }
         }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipCloseReceiver) }
+        super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        exitedPipAwaitingStop = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            _isInPipMode.value = isInPictureInPictureMode
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (exitedPipAwaitingStop && !inPip) {
+            exitedPipAwaitingStop = false
+            onPipClosedByUser?.invoke()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S) {
+            if (shouldAutoEnterPip && !isInPictureInPictureMode) {
+                enterVideoPip()
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val wasInPip = _isInPipMode.value
+        _isInPipMode.value = isInPictureInPictureMode
+        if (wasInPip && !isInPictureInPictureMode) {
+            exitedPipAwaitingStop = true
+        } else if (isInPictureInPictureMode) {
+            exitedPipAwaitingStop = false
+        }
+    }
+
+    fun updatePipConfig(autoEnterEnabled: Boolean, sourceRect: Rect?) {
+        shouldAutoEnterPip = autoEnterEnabled
+        pipSourceRect = sourceRect
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported) {
+            runCatching {
+                setPictureInPictureParams(buildPipParams(autoEnterEnabled, sourceRect))
+            }
+        }
+    }
+
+    fun enterVideoPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipSupported) {
+            runCatching {
+                enterPictureInPictureMode(buildPipParams(shouldAutoEnterPip, pipSourceRect))
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(autoEnterEnabled: Boolean, sourceRect: Rect?): PictureInPictureParams {
+        val closeIntent = Intent(ACTION_CLOSE_PIP).setPackage(packageName)
+        val closePendingIntent = PendingIntent.getBroadcast(
+            this,
+            REQUEST_CLOSE_PIP,
+            closeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val closeAction = RemoteAction(
+            AndroidIcon.createWithResource(this, R.drawable.ic_pip_close),
+            getString(R.string.pip_close_title),
+            getString(R.string.pip_close_description),
+            closePendingIntent,
+        )
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(listOf(closeAction))
+        if (sourceRect != null && !sourceRect.isEmpty) {
+            builder.setSourceRectHint(sourceRect)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnterEnabled)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -460,6 +601,56 @@ private fun AuthenticatedStudioApp(
         navigateToTab(RoomTab.HOME)
     }
 
+    val mainActivity = context as? MainActivity
+    val isInPipMode by remember(mainActivity) {
+        mainActivity?.isInPipModeFlow ?: MutableStateFlow(false)
+    }.collectAsStateWithLifecycle()
+    val isPipSupported = remember(mainActivity) { mainActivity?.isPipSupported == true }
+    var videoBoundsRect by remember { mutableStateOf<Rect?>(null) }
+    val shouldAutoEnterPip = state.isVideoPlaying &&
+        state.currentQueueItem != null &&
+        (activeTab == RoomTab.HOME || isInPipMode)
+
+    DisposableEffect(mainActivity, viewModel) {
+        mainActivity?.onPipClosedByUser = { viewModel.pauseVideoLocally() }
+        onDispose {
+            mainActivity?.onPipClosedByUser = null
+            mainActivity?.updatePipConfig(autoEnterEnabled = false, sourceRect = null)
+        }
+    }
+
+    LaunchedEffect(mainActivity, shouldAutoEnterPip, videoBoundsRect, activeTab) {
+        val hint = if (activeTab == RoomTab.HOME && shouldAutoEnterPip) videoBoundsRect else null
+        mainActivity?.updatePipConfig(autoEnterEnabled = shouldAutoEnterPip, sourceRect = hint)
+    }
+
+    val latestState by rememberUpdatedState(state)
+    val latestIsInPipMode by rememberUpdatedState(isInPipMode)
+    val latestAutoEnterPip by rememberUpdatedState(shouldAutoEnterPip)
+    val stageVideoContent: @Composable (Modifier) -> Unit = remember(viewModel) {
+        movableContentOf { mod ->
+            val s = latestState
+            val current = s.currentQueueItem
+            if (current != null && s.isVideoPlaying) {
+                val effectivePlaybackKey = remember(current.id, current.url, s.videoSync.playbackKey) {
+                    s.videoSync.playbackKey.ifBlank { "${current.id}|${current.url}|${current.playedAt ?: 0L}" }
+                }
+                val targetPositionSec = s.videoSync.computeTargetPositionSeconds(s.nowMs)
+                StageVideoPlayer(
+                    url = current.url,
+                    title = current.title,
+                    playbackKey = effectivePlaybackKey,
+                    startPositionSeconds = targetPositionSec,
+                    syncRevision = s.videoSync.syncRevision,
+                    onVideoEnded = viewModel::onStageVideoEnded,
+                    isInPipMode = latestIsInPipMode,
+                    keepAliveInPip = latestAutoEnterPip,
+                    modifier = mod,
+                )
+            }
+        }
+    }
+
     val ambientGlow by animateColorAsState(
         targetValue = when {
             state.roomState.partyMode -> PartyMagenta.copy(alpha = 0.14f)
@@ -469,6 +660,18 @@ private fun AuthenticatedStudioApp(
         },
         label = "ambient_glow",
     )
+
+    if (isInPipMode && state.currentQueueItem != null && state.isVideoPlaying) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .testTag("pip_video_container"),
+        ) {
+            stageVideoContent(Modifier.fillMaxSize())
+        }
+        return
+    }
 
     Box(
         modifier = Modifier
@@ -692,7 +895,6 @@ private fun AuthenticatedStudioApp(
                         state = state,
                         onTogglePlayback = viewModel::toggleVideoPlayback,
                         onNextVideo = viewModel::playNextInQueue,
-                        onReact = viewModel::reactToCurrent,
                         onSortChange = viewModel::setQueueSort,
                         onVote = viewModel::voteQueueItem,
                         onPlayItem = viewModel::playQueueItem,
@@ -701,6 +903,10 @@ private fun AuthenticatedStudioApp(
                         onOpenRadio = { navigateToTab(RoomTab.RADIO) },
                         onResyncVideo = viewModel::resyncVideoPlayback,
                         onVideoEnded = viewModel::onStageVideoEnded,
+                        isPipSupported = isPipSupported,
+                        onEnterPip = { mainActivity?.enterVideoPip() },
+                        onVideoBoundsChanged = { rect -> videoBoundsRect = rect },
+                        stageVideoContent = stageVideoContent,
                         soundboardState = soundboardState,
                         onTriggerBigDick = viewModel::triggerBigDick,
                         onTriggerImPissed = viewModel::triggerImPissed,
@@ -721,13 +927,9 @@ private fun AuthenticatedStudioApp(
                     RoomTab.CHAT -> ChatScreen(
                         state = state,
                         onSendChat = viewModel::sendChatMessage,
-                        onAddRecommendation = viewModel::addRecommendation,
-                        onToggleRecommendation = viewModel::toggleRecommendation,
-                        onDeleteRecommendation = viewModel::deleteRecommendation,
                     )
                     RoomTab.LOUNGE -> LoungeScreen(
                         state = state,
-                        onToggleParty = viewModel::togglePartyMode,
                         onAdjustDrinks = viewModel::adjustDrinks,
                         onAdjustWater = viewModel::adjustWater,
                         onToggleMeal = viewModel::toggleMeal,
