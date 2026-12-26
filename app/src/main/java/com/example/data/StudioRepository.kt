@@ -10,6 +10,7 @@ class StudioRepository(private val dao: StudioDao) {
     val recommendations: Flow<List<RecommendationEntity>> = dao.observeRecommendations()
     val customStations: Flow<List<CustomStationEntity>> = dao.observeCustomStations()
     val activitySessions: Flow<List<ActivitySessionEntity>> = dao.observeActivitySessions()
+    val roomStatuses: Flow<List<RoomStatusEntity>> = dao.observeRoomStatuses()
     val rumbleMatches: Flow<List<RumbleMatchEntity>> = dao.observeRumbleMatches()
 
     suspend fun ensureInitialized() {
@@ -208,6 +209,19 @@ class StudioRepository(private val dao: StudioDao) {
         dao.updateActivitySession(active.copy(endedAt = System.currentTimeMillis()))
     }
 
+    suspend fun upsertRoomStatus(status: RoomStatusEntity) {
+        dao.upsertRoomStatus(status)
+        lastRoomStatusSig = null
+    }
+
+    suspend fun replaceRoomStatuses(statuses: List<RoomStatusEntity>) {
+        dao.clearRoomStatuses()
+        if (statuses.isNotEmpty()) {
+            dao.insertRoomStatuses(statuses)
+        }
+        lastRoomStatusSig = statuses.hashCode()
+    }
+
     suspend fun recordRumbleMatch(match: RumbleMatchEntity, newBucks: Int) {
         dao.insertRumbleMatch(match)
         updateRoomState { state ->
@@ -235,6 +249,7 @@ class StudioRepository(private val dao: StudioDao) {
     private var lastRecSig: Int? = null
     private var lastStationSig: Int? = null
     private var lastSessionSig: Int? = null
+    private var lastRoomStatusSig: Int? = null
     private var cachedQueueMap: Map<Long, String> = emptyMap()
     private var cachedRecMap: Map<Long, String> = emptyMap()
     private var cachedStationMap: Map<Long, String> = emptyMap()
@@ -246,6 +261,7 @@ class StudioRepository(private val dao: StudioDao) {
         lastRecSig = null
         lastStationSig = null
         lastSessionSig = null
+        lastRoomStatusSig = null
         cachedQueueMap = emptyMap()
         cachedRecMap = emptyMap()
         cachedStationMap = emptyMap()
@@ -259,6 +275,7 @@ class StudioRepository(private val dao: StudioDao) {
         dao.clearRecommendations()
         dao.clearCustomStations()
         dao.clearActivitySessions()
+        dao.clearRoomStatuses()
         dao.clearRumbleMatches()
         dao.saveRoomState(RoomStateEntity())
     }
@@ -478,6 +495,27 @@ class StudioRepository(private val dao: StudioDao) {
                 )
             }
             lastSessionSig = sessionSig
+        }
+
+        if (snapshot.roomStatusesSynced) {
+            val statusEntities = snapshot.roomStatuses.map { row ->
+                RoomStatusEntity(
+                    id = row.id,
+                    label = row.label,
+                    emoji = row.emoji,
+                    groupLabel = row.groupLabel,
+                    sortOrder = row.sortOrder,
+                    removed = row.removed,
+                )
+            }
+            val roomStatusSig = statusEntities.hashCode()
+            if (roomStatusSig != lastRoomStatusSig) {
+                dao.clearRoomStatuses()
+                if (statusEntities.isNotEmpty()) {
+                    dao.insertRoomStatuses(statusEntities)
+                }
+                lastRoomStatusSig = roomStatusSig
+            }
         }
 
         updateRoomState { cur ->

@@ -63,6 +63,7 @@ object SupabaseRealtimeClient {
         "beer_cheers",
         "chat_messages",
         "activity_sessions",
+        "room_statuses",
         "recommendations",
         "radio_stations",
         "drink_photos",

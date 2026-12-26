@@ -20,6 +20,7 @@ import com.example.data.BackendConnectionState
 import com.example.data.BackendStatus
 import com.example.data.ChatMessageEntity
 import com.example.data.CustomStationEntity
+import com.example.data.FrequentStatusItem
 import com.example.data.HttpAuthException
 import com.example.data.OmnibarSearchEngine
 import com.example.data.QueueItemEntity
@@ -28,11 +29,16 @@ import com.example.data.RadioGenre
 import com.example.data.RadioMood
 import com.example.data.RadioStation
 import com.example.data.RecommendationEntity
+import com.example.data.RemoteActivityStat
 import com.example.data.RemoteMe
 import com.example.data.RemotePlaybackSync
 import com.example.data.RoomStateEntity
+import com.example.data.RoomStatusEntity
+import com.example.data.RoomStatusItem
 import com.example.data.RoomUser
 import com.example.data.RumbleMatchEntity
+import com.example.data.StatusDraftResult
+import com.example.data.StatusGroup
 import com.example.data.StudioCatalog
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
@@ -157,6 +163,10 @@ data class StudioUiState(
     val backgroundSyncStatus: BackgroundSyncStatus = BackgroundSyncStatus(),
     val activeUserIdVerified: String? = null,
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val roomStatuses: List<RoomStatusEntity> = emptyList(),
+    val roomStatusesSynced: Boolean = false,
+    val activityStats: List<RemoteActivityStat> = emptyList(),
+    val myRemoteUserId: String? = null,
 ) {
     val unreadNotificationCount: Int
         get() = notificationInbox.count { !it.isRead }
@@ -167,6 +177,29 @@ data class StudioUiState(
 
     val isIdentityVerified: Boolean
         get() = activeUserIdVerified != null
+
+    val allRoomStatuses: List<RoomStatusItem>
+        get() = if (roomStatusesSynced) roomStatuses.map { it.toCatalogItem() } else StudioCatalog.DEFAULT_ROOM_STATUSES
+
+    val activeRoomStatuses: List<RoomStatusItem>
+        get() = allRoomStatuses.filter { !it.removed }
+
+    val removedRoomStatuses: List<RoomStatusItem>
+        get() = allRoomStatuses.filter { it.removed }
+
+    val activeRoomStatusGroups: List<StatusGroup>
+        get() = StudioCatalog.groupRoomStatuses(allRoomStatuses)
+
+    val frequentStatuses: List<FrequentStatusItem>
+        get() = myRemoteUserId?.let { uid ->
+            StudioCatalog.rankFrequentStatuses(activityStats, uid, allRoomStatuses, limit = 6)
+        }.orEmpty()
+
+    val myActiveSession: ActivitySessionEntity?
+        get() = if (activeUser == RoomUser.RAFAEL) activeRafaelSession else activeTexasSession
+
+    val otherActiveSession: ActivitySessionEntity?
+        get() = if (activeUser == RoomUser.RAFAEL) activeTexasSession else activeRafaelSession
 
     fun isOwnUser(user: RoomUser): Boolean =
         activeUserIdVerified != null && activeUserIdVerified == user.id
@@ -267,6 +300,10 @@ class StudioViewModel(
     private val _toast = MutableStateFlow<String?>(null)
     private val _authUser = MutableStateFlow<AuthenticatedUser?>(authorizedUser)
     private val _activeUserIdVerified = MutableStateFlow<String?>(null)
+    private val _roomStatusesSynced = MutableStateFlow(false)
+    private val _activityStats = MutableStateFlow<List<RemoteActivityStat>>(emptyList())
+    private val _myRemoteUserId = MutableStateFlow<String?>(initialRemoteMe.userId)
+    private var statsLoadedOnce = false
     private var activeRealtime: SupabaseRealtimeSession? = null
     private var reconnectJob: Job? = null
     private var restPollJob: Job? = null
@@ -355,14 +392,35 @@ class StudioViewModel(
         OverlayBundle(cheer, rumble, toast, backend, showAuth)
     }
 
+    private val statusCatalogBundleFlow = combine(
+        repository.roomStatuses,
+        _roomStatusesSynced,
+        _activityStats,
+        _myRemoteUserId,
+    ) { statuses, synced, stats, myRemoteId ->
+        StatusCatalogBundle(statuses, synced, stats, myRemoteId)
+    }
+
     private val notifBundleFlow = combine(
-        _notificationSettings,
-        _notificationInbox,
-        _backgroundSyncStatus,
-        _activeUserIdVerified,
-        _videoSync,
-    ) { settings, inbox, bgStatus, verifiedId, videoSync ->
-        NotifBundle(settings, inbox, bgStatus, verifiedId, videoSync)
+        combine(
+            _notificationSettings,
+            _notificationInbox,
+            _backgroundSyncStatus,
+            _activeUserIdVerified,
+            _videoSync,
+        ) { settings, inbox, bgStatus, verifiedId, videoSync ->
+            NotifCoreBundle(settings, inbox, bgStatus, verifiedId, videoSync)
+        },
+        statusCatalogBundleFlow,
+    ) { core, catalog ->
+        NotifBundle(
+            settings = core.settings,
+            inbox = core.inbox,
+            bgStatus = core.bgStatus,
+            verifiedId = core.verifiedId,
+            videoSync = core.videoSync,
+            statusCatalog = catalog,
+        )
     }
 
     val uiState: StateFlow<StudioUiState> = combine(
@@ -398,6 +456,10 @@ class StudioViewModel(
             backgroundSyncStatus = notif.bgStatus,
             activeUserIdVerified = notif.verifiedId,
             appUpdate = extra.appUpdate,
+            roomStatuses = notif.statusCatalog.statuses,
+            roomStatusesSynced = notif.statusCatalog.synced,
+            activityStats = notif.statusCatalog.stats,
+            myRemoteUserId = notif.statusCatalog.myRemoteUserId,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioUiState())
 
@@ -950,6 +1012,7 @@ class StudioViewModel(
                             val effective = SupabaseConfig.updateSyncedWebUrl(appCtx, rawWebUrl)
                             _backendStatus.update { it.copy(webUrl = effective) }
                         }
+                        "activity_sessions" -> refreshActivityStats()
                     }
                     scheduleInvalidatedSync()
                 }
@@ -1231,12 +1294,18 @@ class StudioViewModel(
         val appCtx = getApplication<Application>()
         val effectiveUserId = snapshot.me!!.userId
         remoteUserId = effectiveUserId
+        _myRemoteUserId.value = effectiveUserId
+        _roomStatusesSynced.value = snapshot.roomStatusesSynced
         NotificationCenter.saveRemoteUserId(appCtx, effectiveUserId)
         syncedMaps = repository.applyRemoteSnapshot(snapshot, effectiveUserId)
         _activeUserIdVerified.value = syncedMaps.myRoomUser?.id
         reconcileRemoteVideoSync(syncedMaps.playbackSync)
         reconcileRemoteRadioSync(syncedMaps.sharedRadioStationId, snapshot.customStations)
         NotificationCenter.processSnapshotForAlerts(appCtx, snapshot, user.uid)
+        if (!statsLoadedOnce) {
+            statsLoadedOnce = true
+            refreshActivityStats()
+        }
         lastRestSyncOk = true
         _backendStatus.update {
             val modeText = when {
@@ -1910,12 +1979,38 @@ class StudioViewModel(
         }
     }
 
-    // Lounge: Status, Drinks, Water, Meals, Sleep
+    // Lounge & Presence: Status, Drinks, Water, Meals, Sleep
+    fun refreshActivityStats() {
+        if (!hasAuthorizedSession()) return
+        viewModelScope.launch {
+            SupabaseClient.fetchActivityStats(getApplication()).onSuccess { rows ->
+                _activityStats.value = rows
+            }
+        }
+    }
+
     fun startActivity(activityId: String) {
         val me = requireVerifiedUser() ?: return
+        val clean = activityId.trim().take(StudioCatalog.CUSTOM_ACTIVITY_MAX)
+        if (clean.isEmpty()) return
         viewModelScope.launch {
-            repository.startActivity(me.id, activityId)
-            pushIfSignedIn { SupabaseClient.startActivity(getApplication(), activityId) }
+            repository.startActivity(me.id, clean)
+            if (clean == "big_dick") {
+                triggerBigDick(null)
+            }
+            if (hasAuthorizedSession()) {
+                SupabaseClient.startActivity(getApplication(), clean)
+                    .onSuccess {
+                        refreshActivityStats()
+                        if (activeRealtime == null && hasAuthorizedSession()) {
+                            syncSnapshotFromBackend(showToast = false)
+                        }
+                    }
+                    .onFailure { err ->
+                        if (err is HttpAuthException) revokeSessionAndNotify()
+                        else _toast.value = "Sync error: ${err.message ?: "failed"}"
+                    }
+            }
         }
     }
 
@@ -1923,7 +2018,217 @@ class StudioViewModel(
         val me = requireVerifiedUser() ?: return
         viewModelScope.launch {
             repository.stopActivity(me.id)
-            pushIfSignedIn { SupabaseClient.stopActivity(getApplication()) }
+            _toast.value = "Status cleared"
+            if (hasAuthorizedSession()) {
+                SupabaseClient.stopActivity(getApplication())
+                    .onSuccess {
+                        refreshActivityStats()
+                        if (activeRealtime == null && hasAuthorizedSession()) {
+                            syncSnapshotFromBackend(showToast = false)
+                        }
+                    }
+                    .onFailure { err ->
+                        if (err is HttpAuthException) revokeSessionAndNotify()
+                        else _toast.value = "Sync error: ${err.message ?: "failed"}"
+                    }
+            }
+        }
+    }
+
+    fun addRoomStatus(label: String, emoji: String, groupLabel: String) {
+        if (requireVerifiedUser() == null) return
+        val state = uiState.value
+        if (!state.roomStatusesSynced) {
+            _toast.value = "Apply room_statuses migration in Supabase to edit statuses."
+            return
+        }
+        val checked = StudioCatalog.validateStatusDraft(label, emoji, groupLabel)
+        if (checked is StatusDraftResult.Invalid) {
+            _toast.value = checked.error
+            return
+        }
+        val valid = checked as StatusDraftResult.Valid
+        val targetNorm = StudioCatalog.normalizeStatusSearch(valid.label)
+        val duplicate = state.activeRoomStatuses.firstOrNull {
+            StudioCatalog.normalizeStatusSearch(it.label) == targetNorm
+        }
+        if (duplicate != null) {
+            _toast.value = "“${duplicate.label}” is already in the status list."
+            return
+        }
+        val nextSortOrder = (state.allRoomStatuses.maxOfOrNull { it.sortOrder } ?: 0) + 10
+        val removedMatch = state.removedRoomStatuses.firstOrNull {
+            StudioCatalog.normalizeStatusSearch(it.label) == targetNorm ||
+                StudioCatalog.normalizeStatusSearch(it.id) == targetNorm
+        }
+        viewModelScope.launch {
+            if (removedMatch != null) {
+                val restored = RoomStatusEntity(
+                    id = removedMatch.id,
+                    label = valid.label,
+                    emoji = valid.emoji,
+                    groupLabel = valid.groupLabel,
+                    sortOrder = nextSortOrder,
+                    removed = false,
+                )
+                repository.upsertRoomStatus(restored)
+                val patch = JSONObject()
+                    .put("removed", false)
+                    .put("label", valid.label)
+                    .put("emoji", valid.emoji)
+                    .put("group_label", valid.groupLabel)
+                    .put("sort_order", nextSortOrder)
+                SupabaseClient.updateRoomStatus(getApplication(), removedMatch.id, patch)
+                    .onSuccess { _toast.value = "Restored “${valid.label}”" }
+                    .onFailure { err ->
+                        if (err is HttpAuthException) revokeSessionAndNotify()
+                        else {
+                            _toast.value = "Could not restore status: ${err.message ?: "failed"}"
+                            syncSnapshotFromBackend(showToast = false)
+                        }
+                    }
+            } else {
+                val existingIds = state.allRoomStatuses.map { it.id }.toSet()
+                val id = StudioCatalog.makeStatusId(valid.label, existingIds)
+                val created = RoomStatusEntity(
+                    id = id,
+                    label = valid.label,
+                    emoji = valid.emoji,
+                    groupLabel = valid.groupLabel,
+                    sortOrder = nextSortOrder,
+                    removed = false,
+                )
+                repository.upsertRoomStatus(created)
+                SupabaseClient.addRoomStatus(
+                    context = getApplication(),
+                    id = id,
+                    label = valid.label,
+                    emoji = valid.emoji,
+                    groupLabel = valid.groupLabel,
+                    sortOrder = nextSortOrder,
+                )
+                    .onSuccess { _toast.value = "Added “${valid.label}”" }
+                    .onFailure { err ->
+                        if (err is HttpAuthException) revokeSessionAndNotify()
+                        else {
+                            _toast.value = "Could not add status: ${err.message ?: "failed"}"
+                            syncSnapshotFromBackend(showToast = false)
+                        }
+                    }
+            }
+        }
+    }
+
+    fun updateRoomStatus(id: String, label: String, emoji: String, groupLabel: String) {
+        if (requireVerifiedUser() == null) return
+        val state = uiState.value
+        if (!state.roomStatusesSynced) {
+            _toast.value = "Apply room_statuses migration in Supabase to edit statuses."
+            return
+        }
+        val existing = state.allRoomStatuses.firstOrNull { it.id == id } ?: return
+        val checked = StudioCatalog.validateStatusDraft(label, emoji, groupLabel)
+        if (checked is StatusDraftResult.Invalid) {
+            _toast.value = checked.error
+            return
+        }
+        val valid = checked as StatusDraftResult.Valid
+        val targetNorm = StudioCatalog.normalizeStatusSearch(valid.label)
+        val duplicate = state.activeRoomStatuses.firstOrNull {
+            it.id != id && StudioCatalog.normalizeStatusSearch(it.label) == targetNorm
+        }
+        if (duplicate != null) {
+            _toast.value = "“${duplicate.label}” is already in the status list."
+            return
+        }
+        viewModelScope.launch {
+            repository.upsertRoomStatus(
+                RoomStatusEntity(
+                    id = id,
+                    label = valid.label,
+                    emoji = valid.emoji,
+                    groupLabel = valid.groupLabel,
+                    sortOrder = existing.sortOrder,
+                    removed = existing.removed,
+                )
+            )
+            val patch = JSONObject()
+                .put("label", valid.label)
+                .put("emoji", valid.emoji)
+                .put("group_label", valid.groupLabel)
+            SupabaseClient.updateRoomStatus(getApplication(), id, patch)
+                .onSuccess { _toast.value = "Updated “${valid.label}”" }
+                .onFailure { err ->
+                    if (err is HttpAuthException) revokeSessionAndNotify()
+                    else {
+                        _toast.value = "Could not update status: ${err.message ?: "failed"}"
+                        syncSnapshotFromBackend(showToast = false)
+                    }
+                }
+        }
+    }
+
+    fun removeRoomStatus(id: String) {
+        if (requireVerifiedUser() == null) return
+        val state = uiState.value
+        if (!state.roomStatusesSynced) return
+        val existing = state.allRoomStatuses.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch {
+            repository.upsertRoomStatus(
+                RoomStatusEntity(
+                    id = existing.id,
+                    label = existing.label,
+                    emoji = existing.emoji,
+                    groupLabel = existing.groupLabel,
+                    sortOrder = existing.sortOrder,
+                    removed = true,
+                )
+            )
+            SupabaseClient.updateRoomStatus(
+                getApplication(),
+                id,
+                JSONObject().put("removed", true),
+            )
+                .onSuccess { _toast.value = "Removed “${existing.label}”" }
+                .onFailure { err ->
+                    if (err is HttpAuthException) revokeSessionAndNotify()
+                    else {
+                        _toast.value = "Could not remove status: ${err.message ?: "failed"}"
+                        syncSnapshotFromBackend(showToast = false)
+                    }
+                }
+        }
+    }
+
+    fun restoreRoomStatus(id: String) {
+        if (requireVerifiedUser() == null) return
+        val state = uiState.value
+        if (!state.roomStatusesSynced) return
+        val existing = state.allRoomStatuses.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch {
+            repository.upsertRoomStatus(
+                RoomStatusEntity(
+                    id = existing.id,
+                    label = existing.label,
+                    emoji = existing.emoji,
+                    groupLabel = existing.groupLabel,
+                    sortOrder = existing.sortOrder,
+                    removed = false,
+                )
+            )
+            SupabaseClient.updateRoomStatus(
+                getApplication(),
+                id,
+                JSONObject().put("removed", false),
+            )
+                .onSuccess { _toast.value = "Restored “${existing.label}”" }
+                .onFailure { err ->
+                    if (err is HttpAuthException) revokeSessionAndNotify()
+                    else {
+                        _toast.value = "Could not restore status: ${err.message ?: "failed"}"
+                        syncSnapshotFromBackend(showToast = false)
+                    }
+                }
         }
     }
 
@@ -2202,11 +2507,27 @@ class StudioViewModel(
         val showAuthPrompt: Boolean,
     )
 
+    private data class StatusCatalogBundle(
+        val statuses: List<RoomStatusEntity>,
+        val synced: Boolean,
+        val stats: List<RemoteActivityStat>,
+        val myRemoteUserId: String?,
+    )
+
+    private data class NotifCoreBundle(
+        val settings: NotificationSettings,
+        val inbox: List<NotificationLogEntry>,
+        val bgStatus: BackgroundSyncStatus,
+        val verifiedId: String?,
+        val videoSync: VideoPlaybackSync,
+    )
+
     private data class NotifBundle(
         val settings: NotificationSettings,
         val inbox: List<NotificationLogEntry>,
         val bgStatus: BackgroundSyncStatus,
         val verifiedId: String?,
         val videoSync: VideoPlaybackSync,
+        val statusCatalog: StatusCatalogBundle,
     )
 }

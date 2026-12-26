@@ -13,9 +13,10 @@ import androidx.room.RoomDatabase
         RecommendationEntity::class,
         CustomStationEntity::class,
         ActivitySessionEntity::class,
+        RoomStatusEntity::class,
         RumbleMatchEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class StudioDatabase : RoomDatabase() {

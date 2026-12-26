@@ -60,6 +60,34 @@ data class ActivityDef(val id: String, val label: String, val emoji: String)
 data class ActivityGroup(val label: String, val activities: List<ActivityDef>)
 data class StageLine(val fromMinutes: Int, val emoji: String, val line: String)
 
+data class RoomStatusItem(
+    val id: String,
+    val label: String,
+    val emoji: String,
+    val groupLabel: String,
+    val sortOrder: Int,
+    val removed: Boolean = false,
+)
+
+data class FrequentStatusItem(
+    val id: String,
+    val label: String,
+    val emoji: String,
+    val sessions: Long,
+    val seconds: Long,
+    val isCustom: Boolean,
+)
+
+data class StatusGroup(
+    val label: String,
+    val statuses: List<RoomStatusItem>,
+)
+
+sealed class StatusDraftResult {
+    data class Valid(val label: String, val emoji: String, val groupLabel: String) : StatusDraftResult()
+    data class Invalid(val error: String) : StatusDraftResult()
+}
+
 data class LifeStatusDef(
     val key: String,
     val icon: String,
@@ -525,6 +553,13 @@ object StudioCatalog {
         ),
     )
 
+    const val CUSTOM_ACTIVITY_MAX = 40
+
+    val QUICK_STATUS_EMOJIS: List<String> = listOf(
+        "✨", "🎮", "🎧", "☕", "🍿", "🍕", "💻", "📚",
+        "🏃", "😴", "🎬", "🍺", "🔥", "💬", "💎", "⚔️",
+    )
+
     val ACTIVITY_GROUPS: List<ActivityGroup> = listOf(
         ActivityGroup(
             "Screen time",
@@ -532,33 +567,54 @@ object StudioCatalog {
                 ActivityDef("watching", "Watching videos", "📺"),
                 ActivityDef("movies", "Movies & series", "🎬"),
                 ActivityDef("music", "Listening to music", "🎵"),
-                ActivityDef("radio", "Listening to the radio", "📻"),
+                ActivityDef("podcast", "Podcasts", "🎙️"),
                 ActivityDef("gaming", "Gaming", "🎮"),
-                ActivityDef("livestream", "Live stream", "🔴"),
-                ActivityDef("anime", "Watching anime", "🍥"),
+                ActivityDef("livestream", "Watching a live stream", "🔴"),
+                ActivityDef("browsing", "Browsing the web", "🌐"),
+                ActivityDef("social", "Social media", "📱"),
                 ActivityDef("sports", "Watching sports", "⚽"),
+                ActivityDef("doomscrolling", "Doomscrolling", "🌀"),
+                ActivityDef("anime", "Watching anime", "🍥"),
+                ActivityDef("radio", "Listening to the radio", "📻"),
             ),
         ),
         ActivityGroup(
             "Final Fantasy XIV",
             listOf(
-                ActivityDef("ffxiv_mode", "FFXIV Mode", "💎"),
-                ActivityDef("ffxiv_dawntrail_caught_up", "Dawntrail Caught Up!", "🌅"),
-                ActivityDef("ffxiv_dawntrail_msq", "Dawntrail MSQ", "⛵"),
-                ActivityDef("ffxiv_stream_hype", "FFXIV Stream Hype", "📣"),
-                ActivityDef("ffxiv_raiding", "Savage / Ultimate Raid", "🐉"),
-                ActivityDef("ffxiv_glamour", "Glamour & Housing", "🪞"),
+                ActivityDef("ffxiv_mode", "FFXIV Mode (Warrior of Light)", "💎"),
+                ActivityDef("ffxiv_dawntrail_caught_up", "Dawntrail Patches: Caught Up!", "🌅"),
+                ActivityDef("ffxiv_dawntrail_msq", "Dawntrail MSQ & Patches", "⛵"),
+                ActivityDef("ffxiv_stream_hype", "FFXIV Stream Starting Soon Hype", "📣"),
+                ActivityDef("ffxiv_raiding", "FFXIV Savage / Ultimate Raiding", "🐉"),
+                ActivityDef("ffxiv_glamour", "FFXIV Glamour & Housing", "🪞"),
             ),
         ),
         ActivityGroup(
             "Work & study",
             listOf(
-                ActivityDef("locked_in", "Locked In Mode", "⚔️"),
+                ActivityDef("big_dick", "Going Big Dick (Locked In)", "⚔️"),
                 ActivityDef("working", "Working", "💼"),
-                ActivityDef("coding", "Coding", "💻"),
                 ActivityDef("studying", "Studying", "📚"),
+                ActivityDef("coding", "Coding", "💻"),
+                ActivityDef("email", "Email", "📧"),
                 ActivityDef("meeting", "In a meeting", "🗓️"),
+                ActivityDef("jobhunt", "Job hunting", "🧑‍💼"),
+                ActivityDef("writing", "Writing", "✍️"),
+                ActivityDef("admin", "Paperwork & bills", "🧾"),
+                ActivityDef("planning", "Planning a trip", "✈️"),
                 ActivityDef("procrastinating", "Procrastinating", "🦥"),
+            ),
+        ),
+        ActivityGroup(
+            "Talking",
+            listOf(
+                ActivityDef("chatting", "Chatting", "💬"),
+                ActivityDef("videocall", "Video call", "📹"),
+                ActivityDef("phonecall", "On the phone", "📞"),
+                ActivityDef("family", "With family", "👨‍👩‍👧"),
+                ActivityDef("friends", "With friends", "🧑‍🤝‍🧑"),
+                ActivityDef("date", "On a date", "💘"),
+                ActivityDef("arguing", "Arguing on the internet", "🤬"),
             ),
         ),
         ActivityGroup(
@@ -566,31 +622,87 @@ object StudioCatalog {
             listOf(
                 ActivityDef("cooking", "Cooking", "🍳"),
                 ActivityDef("eating", "Eating", "🍽️"),
+                ActivityDef("breakfast", "Having breakfast", "🥐"),
+                ActivityDef("snacking", "Snacking", "🍿"),
                 ActivityDef("coffee", "Having a coffee", "☕"),
                 ActivityDef("drinking", "Having a drink", "🍺"),
-                ActivityDef("takeaway", "Waiting for takeaway", "🛵"),
+                ActivityDef("baking", "Baking", "🧁"),
+                ActivityDef("takeaway", "Waiting for a takeaway", "🛵"),
                 ActivityDef("groceries", "Grocery shopping", "🛒"),
             ),
         ),
         ActivityGroup(
-            "Out & about",
+            "Home",
             listOf(
-                ActivityDef("commuting", "Commuting", "🚆"),
-                ActivityDef("driving", "Driving", "🚗"),
-                ActivityDef("gym", "At the gym", "🏋️"),
-                ActivityDef("walking", "Going for a walk", "🚶"),
-                ActivityDef("pub", "At the pub", "🍻"),
-                ActivityDef("outside", "Touching grass", "🌳"),
+                ActivityDef("cleaning", "Cleaning", "🧹"),
+                ActivityDef("dishes", "Doing the dishes", "🧽"),
+                ActivityDef("laundry", "Laundry", "🧺"),
+                ActivityDef("tidying", "Tidying up", "🗂️"),
+                ActivityDef("fixing", "Fixing something", "🔧"),
+                ActivityDef("gardening", "Gardening", "🌱"),
+                ActivityDef("pets", "Looking after the pet", "🐾"),
+                ActivityDef("bins", "Taking the bins out", "🗑️"),
+                ActivityDef("shopping", "Shopping", "🛍️"),
             ),
         ),
         ActivityGroup(
-            "Home & rest",
+            "Body",
             listOf(
-                ActivityDef("cleaning", "Cleaning", "🧹"),
                 ActivityDef("sleeping", "Sleeping", "😴"),
                 ActivityDef("nap", "Taking a nap", "🛌"),
-                ActivityDef("pets", "With the cats", "🐾"),
-                ActivityDef("nothing", "Doing nothing", "🫥"),
+                ActivityDef("wakingup", "Waking up", "🥱"),
+                ActivityDef("shower", "In the shower", "🚿"),
+                ActivityDef("toilet", "On the toilet", "🚽"),
+                ActivityDef("teeth", "Brushing teeth", "🪥"),
+                ActivityDef("gettingready", "Getting ready", "🪞"),
+                ActivityDef("gym", "At the gym", "🏋️"),
+                ActivityDef("running", "Running", "🏃"),
+                ActivityDef("walking", "Going for a walk", "🚶"),
+                ActivityDef("cycling", "Cycling", "🚴"),
+                ActivityDef("swimming", "Swimming", "🏊"),
+                ActivityDef("football", "Playing football", "🥅"),
+                ActivityDef("stretching", "Stretching", "🤸"),
+                ActivityDef("haircut", "Getting a haircut", "💈"),
+                ActivityDef("doctor", "At the doctor", "🩺"),
+                ActivityDef("sick", "Being ill", "🤒"),
+                ActivityDef("hungover", "Hungover", "🥴"),
+            ),
+        ),
+        ActivityGroup(
+            "Out and about",
+            listOf(
+                ActivityDef("commuting", "Commuting", "🚆"),
+                ActivityDef("driving", "Driving", "🚗"),
+                ActivityDef("errands", "Running errands", "🏃‍♂️"),
+                ActivityDef("cafe", "At a café", "🥤"),
+                ActivityDef("pub", "At the pub", "🍻"),
+                ActivityDef("restaurant", "At a restaurant", "🍝"),
+                ActivityDef("cinema", "At the cinema", "🎟️"),
+                ActivityDef("concert", "At a concert", "🎤"),
+                ActivityDef("party", "At a party", "🥳"),
+                ActivityDef("travelling", "Travelling", "🧳"),
+                ActivityDef("beach", "At the beach", "🏖️"),
+                ActivityDef("outside", "Outside, touching grass", "🌳"),
+            ),
+        ),
+        ActivityGroup(
+            "Mind & hobbies",
+            listOf(
+                ActivityDef("reading", "Reading", "📖"),
+                ActivityDef("news", "Reading the news", "📰"),
+                ActivityDef("creating", "Creating & editing", "🎨"),
+                ActivityDef("instrument", "Playing an instrument", "🎸"),
+                ActivityDef("singing", "Singing", "🎶"),
+                ActivityDef("dancing", "Dancing", "💃"),
+                ActivityDef("photography", "Taking photos", "📷"),
+                ActivityDef("boardgames", "Board games", "🎲"),
+                ActivityDef("meditating", "Meditating", "🧘"),
+                ActivityDef("thinking", "Thinking about life", "💭"),
+                ActivityDef("daydreaming", "Daydreaming", "☁️"),
+                ActivityDef("praying", "Praying", "🙏"),
+                ActivityDef("learning", "Learning something new", "🧠"),
+                ActivityDef("smoking", "Smoke break", "🚬"),
+                ActivityDef("nothing", "Doing absolutely nothing", "🫥"),
                 ActivityDef("break", "Taking a break", "☕"),
             ),
         ),
@@ -598,8 +710,141 @@ object StudioCatalog {
 
     val ALL_ACTIVITIES: List<ActivityDef> = ACTIVITY_GROUPS.flatMap { it.activities }
 
+    val DEFAULT_ROOM_STATUSES: List<RoomStatusItem> = ACTIVITY_GROUPS
+        .flatMap { group ->
+            group.activities.map { activity ->
+                RoomStatusItem(
+                    id = activity.id,
+                    label = activity.label,
+                    emoji = activity.emoji,
+                    groupLabel = group.label,
+                    sortOrder = 0,
+                    removed = false,
+                )
+            }
+        }
+        .mapIndexed { index, item ->
+            item.copy(sortOrder = (index + 1) * 10)
+        }
+
     fun activityOf(id: String): ActivityDef =
         ALL_ACTIVITIES.find { it.id == id } ?: ActivityDef(id, id, "✨")
+
+    fun activityOf(id: String, catalog: List<RoomStatusItem>): ActivityDef {
+        catalog.find { it.id == id }?.let { return ActivityDef(it.id, it.label, it.emoji) }
+        return activityOf(id)
+    }
+
+    private val DIACRITIC_REGEX = Regex("\\p{Mn}+")
+
+    fun normalizeStatusSearch(value: String): String {
+        val decomposed = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        return DIACRITIC_REGEX.replace(decomposed, "").lowercase(java.util.Locale.ROOT).trim()
+    }
+
+    fun groupRoomStatuses(statuses: List<RoomStatusItem>): List<StatusGroup> {
+        val active = statuses
+            .filter { !it.removed }
+            .sortedWith(compareBy<RoomStatusItem> { it.sortOrder }.thenBy { it.label.lowercase(java.util.Locale.ROOT) })
+        val grouped = LinkedHashMap<String, MutableList<RoomStatusItem>>()
+        active.forEach { item ->
+            val key = item.groupLabel.trim().ifBlank { "Custom" }
+            grouped.getOrPut(key) { mutableListOf() }.add(item)
+        }
+        return grouped.entries.map { (label, items) -> StatusGroup(label, items) }
+    }
+
+    fun filterRoomStatuses(statuses: List<RoomStatusItem>, query: String): List<RoomStatusItem> {
+        val active = statuses
+            .filter { !it.removed }
+            .sortedWith(compareBy<RoomStatusItem> { it.sortOrder }.thenBy { it.label.lowercase(java.util.Locale.ROOT) })
+        val q = normalizeStatusSearch(query)
+        val rawTrimmed = query.trim()
+        if (q.isEmpty() && rawTrimmed.isEmpty()) return active
+        return active.filter { s ->
+            (q.isNotEmpty() && (
+                normalizeStatusSearch(s.label).contains(q) ||
+                    normalizeStatusSearch(s.id).contains(q) ||
+                    normalizeStatusSearch(s.groupLabel).contains(q)
+                )) || (rawTrimmed.isNotEmpty() && s.emoji.contains(rawTrimmed))
+        }
+    }
+
+    fun findExactStatusMatch(statuses: List<RoomStatusItem>, query: String): RoomStatusItem? {
+        val q = normalizeStatusSearch(query)
+        if (q.isEmpty()) return null
+        return statuses.firstOrNull {
+            !it.removed && (normalizeStatusSearch(it.label) == q || normalizeStatusSearch(it.id) == q)
+        }
+    }
+
+    fun rankFrequentStatuses(
+        stats: List<RemoteActivityStat>,
+        userId: String,
+        catalog: List<RoomStatusItem>,
+        limit: Int = 6,
+    ): List<FrequentStatusItem> {
+        val catalogById = catalog.associateBy { it.id }
+        return stats
+            .filter { row ->
+                if (row.userId != userId || row.sessions <= 0L) return@filter false
+                val entry = catalogById[row.activity]
+                !(entry != null && entry.removed)
+            }
+            .sortedWith(
+                compareByDescending<RemoteActivityStat> { it.sessions }
+                    .thenByDescending { it.seconds }
+                    .thenBy { it.activity },
+            )
+            .take(limit)
+            .map { row ->
+                val act = activityOf(row.activity, catalog)
+                FrequentStatusItem(
+                    id = act.id,
+                    label = act.label,
+                    emoji = act.emoji,
+                    sessions = row.sessions,
+                    seconds = row.seconds,
+                    isCustom = !catalogById.containsKey(row.activity),
+                )
+            }
+    }
+
+    fun makeStatusId(label: String, existingIds: Set<String>): String {
+        val base = label.trim().take(CUSTOM_ACTIVITY_MAX)
+        if (base !in existingIds) return base
+        for (n in 2 until 1000) {
+            val suffix = " ($n)"
+            val candidate = base.take((CUSTOM_ACTIVITY_MAX - suffix.length).coerceAtLeast(1)) + suffix
+            if (candidate !in existingIds) return candidate
+        }
+        return base.take(CUSTOM_ACTIVITY_MAX)
+    }
+
+    fun validateStatusDraft(label: String, emoji: String, groupLabel: String): StatusDraftResult {
+        val cleanLabel = label.trim()
+        val cleanEmoji = emoji.trim().ifBlank { "✨" }
+        val cleanGroup = groupLabel.trim().ifBlank { "Custom" }
+        if (cleanLabel.isEmpty()) return StatusDraftResult.Invalid("Enter a status label.")
+        if (cleanLabel.length > CUSTOM_ACTIVITY_MAX) {
+            return StatusDraftResult.Invalid("Status label must be $CUSTOM_ACTIVITY_MAX characters or less.")
+        }
+        if (cleanEmoji.length > 16) return StatusDraftResult.Invalid("Emoji must be 16 characters or less.")
+        if (cleanGroup.length > 40) return StatusDraftResult.Invalid("Category must be 40 characters or less.")
+        return StatusDraftResult.Valid(cleanLabel, cleanEmoji, cleanGroup)
+    }
+
+    fun formatCompactClock(totalSeconds: Long): String {
+        val s = totalSeconds.coerceAtLeast(0L)
+        val hours = s / 3600L
+        val mins = (s % 3600L) / 60L
+        val secs = s % 60L
+        return if (hours > 0L) {
+            "%d:%02d:%02d".format(java.util.Locale.US, hours, mins, secs)
+        } else {
+            "%02d:%02d".format(java.util.Locale.US, mins, secs)
+        }
+    }
 
     private val COOKING_STAGES = listOf(
         StageLine(0, "🔪", "Mise en place: chopping with suspicious confidence"),
@@ -629,7 +874,7 @@ object StudioCatalog {
         val minutes = (elapsedSeconds / 60).toInt()
         return when {
             activityId == "cooking" -> COOKING_STAGES.lastOrNull { minutes >= it.fromMinutes }
-            activityId == "locked_in" -> LOCKED_IN_STAGES.lastOrNull { minutes >= it.fromMinutes }
+            activityId == "big_dick" || activityId == "locked_in" -> LOCKED_IN_STAGES.lastOrNull { minutes >= it.fromMinutes }
             activityId == "ffxiv_dawntrail_caught_up" ->
                 if (minutes >= 60) StageLine(60, "👑", "Dawntrail patches caught up — basking in endgame drip")
                 else StageLine(0, "🌅", "Dawntrail patches: 100% caught up and ready!")

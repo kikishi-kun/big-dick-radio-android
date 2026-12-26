@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,10 +25,8 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,15 +58,12 @@ import com.example.R
 import com.example.data.RoomUser
 import com.example.data.StudioCatalog
 import com.example.ui.StudioUiState
-import com.example.ui.components.LivePill
 import com.example.ui.components.StudioCard
-import com.example.ui.components.UserBadgeAvatar
 import com.example.ui.theme.BeerAmber
 import com.example.ui.theme.CarbonBorder
 import com.example.ui.theme.CarbonChip
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.EmeraldLive
-import com.example.ui.theme.FfxivCyan
 import com.example.ui.theme.LiveRed
 import com.example.ui.theme.PartyMagenta
 import com.example.ui.theme.StudioBlue
@@ -81,22 +75,15 @@ import com.example.ui.theme.WaterBlue
 fun LoungeScreen(
     state: StudioUiState,
     onToggleParty: () -> Unit,
-    onStartActivity: (String) -> Unit,
-    onStopActivity: () -> Unit,
     onAdjustDrinks: (RoomUser, Int) -> Unit,
     onAdjustWater: (RoomUser, Int) -> Unit,
     onToggleMeal: (RoomUser, Boolean) -> Unit,
     onSaveSleep: (RoomUser, String, String) -> Unit,
 ) {
-    var showActivityPicker by remember { mutableStateOf(false) }
     var editingSleepFor by remember { mutableStateOf<RoomUser?>(null) }
     var selectedStoreId by remember { mutableStateOf(StudioCatalog.SUPERMARKET_DEALS.first().id) }
 
     val r = state.roomState
-    val rafaelSession = state.activeRafaelSession
-    val texasSession = state.activeTexasSession
-    val mySession = if (state.activeUser == RoomUser.RAFAEL) rafaelSession else texasSession
-    val myElapsedSec = mySession?.let { ((state.nowMs - it.startedAt) / 1000L).coerceAtLeast(0L) } ?: 0L
     val canEditRafael = state.isOwnUser(RoomUser.RAFAEL)
     val canEditTexas = state.isOwnUser(RoomUser.TEXAS)
 
@@ -143,74 +130,6 @@ fun LoungeScreen(
                         onCheckedChange = { onToggleParty() },
                         modifier = Modifier.testTag("lounge_party_switch"),
                     )
-                }
-            }
-        }
-
-        // Live Status Tracker with Timer & Play-by-Play Commentary
-        item {
-            StudioCard(borderColor = if (mySession?.activityId?.startsWith("ffxiv_") == true) FfxivCyan.copy(alpha = 0.6f) else CarbonBorder) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Live Status Timer", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                        Button(
-                            onClick = { showActivityPicker = true },
-                            enabled = state.isIdentityVerified,
-                            colors = ButtonDefaults.buttonColors(containerColor = CarbonChip, contentColor = StudioBlue),
-                            modifier = Modifier.testTag("status_picker_button"),
-                        ) {
-                            Text("Set My Status")
-                        }
-                    }
-
-                    UserStatusRow(
-                        user = RoomUser.RAFAEL,
-                        displayName = state.displayNameOf(RoomUser.RAFAEL),
-                        isMe = canEditRafael,
-                        sessionActivityId = rafaelSession?.activityId,
-                        startedAt = rafaelSession?.startedAt,
-                        nowMs = state.nowMs,
-                        canStop = canEditRafael && rafaelSession != null,
-                        onStop = onStopActivity,
-                    )
-                    UserStatusRow(
-                        user = RoomUser.TEXAS,
-                        displayName = state.displayNameOf(RoomUser.TEXAS),
-                        isMe = canEditTexas,
-                        sessionActivityId = texasSession?.activityId,
-                        startedAt = texasSession?.startedAt,
-                        nowMs = state.nowMs,
-                        canStop = canEditTexas && texasSession != null,
-                        onStop = onStopActivity,
-                    )
-
-                    if (mySession != null) {
-                        val commentary = StudioCatalog.statusCommentary(mySession.activityId, myElapsedSec)
-                        if (commentary != null) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = FfxivCyan.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, FfxivCyan.copy(alpha = 0.35f)),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(commentary.emoji, fontSize = 18.sp)
-                                    Text(commentary.line, style = MaterialTheme.typography.bodySmall, color = TextPrimary)
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -504,16 +423,6 @@ fun LoungeScreen(
         }
     }
 
-    if (showActivityPicker) {
-        ActivityPickerDialog(
-            onDismiss = { showActivityPicker = false },
-            onSelect = { id ->
-                onStartActivity(id)
-                showActivityPicker = false
-            },
-        )
-    }
-
     editingSleepFor?.let { user ->
         if (state.isOwnUser(user)) {
             val curBed = if (user == RoomUser.RAFAEL) r.rafaelBed else r.texasBed
@@ -529,58 +438,6 @@ fun LoungeScreen(
                     editingSleepFor = null
                 },
             )
-        }
-    }
-}
-
-@Composable
-private fun UserStatusRow(
-    user: RoomUser,
-    displayName: String,
-    isMe: Boolean,
-    sessionActivityId: String?,
-    startedAt: Long?,
-    nowMs: Long,
-    canStop: Boolean,
-    onStop: () -> Unit,
-) {
-    val activity = sessionActivityId?.let { StudioCatalog.activityOf(it) }
-    val elapsedSec = startedAt?.let { ((nowMs - it) / 1000L).coerceAtLeast(0L) } ?: 0L
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = CarbonChip,
-        border = if (isMe) BorderStroke(1.dp, StudioBlue.copy(alpha = 0.45f)) else null,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            UserBadgeAvatar(user, size = 32.dp)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${displayName}${if (isMe) " (You)" else ""} · ${activity?.let { "${it.emoji} ${it.label}" } ?: "Idle"}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (startedAt != null) {
-                    Text(
-                        text = StudioCatalog.formatFullClock(elapsedSec),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = EmeraldLive,
-                    )
-                }
-            }
-            if (canStop) {
-                IconButton(onClick = onStop) {
-                    Icon(Icons.Rounded.Stop, contentDescription = "Stop timer", tint = LiveRed)
-                }
-            } else if (startedAt != null) {
-                LivePill("ON", EmeraldLive)
-            }
         }
     }
 }
@@ -807,53 +664,6 @@ private fun SleepCard(
             )
         }
     }
-}
-
-@Composable
-private fun ActivityPickerDialog(onDismiss: () -> Unit, onSelect: (String) -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CarbonElevated,
-        title = { Text("What are you up to?", color = TextPrimary) },
-        text = {
-            LazyColumn(
-                modifier = Modifier.height(340.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                StudioCatalog.ACTIVITY_GROUPS.forEach { group ->
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(group.label, style = MaterialTheme.typography.labelLarge, color = StudioBlue)
-                            group.activities.chunked(2).forEach { pair ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    pair.forEach { act ->
-                                        Surface(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clickable { onSelect(act.id) },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = CarbonChip,
-                                        ) {
-                                            Text(
-                                                "${act.emoji} ${act.label}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(10.dp),
-                                            )
-                                        }
-                                    }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
 }
 
 @Composable

@@ -76,6 +76,23 @@ data class RemotePlaybackSync(
     val updatedAtMs: Long? = null,
 )
 
+data class RemoteActivityStat(
+    val userId: String,
+    val activity: String,
+    val seconds: Long,
+    val sessions: Long,
+    val longestSeconds: Long,
+)
+
+data class RemoteRoomStatus(
+    val id: String,
+    val label: String,
+    val emoji: String,
+    val groupLabel: String,
+    val sortOrder: Int,
+    val removed: Boolean = false,
+)
+
 data class RemoteRoomSnapshot(
     val me: RemoteMe?,
     val profiles: List<RemoteProfile>,
@@ -91,6 +108,8 @@ data class RemoteRoomSnapshot(
     val drinkPhotos: List<JSONObject> = emptyList(),
     val nowPlayingId: String? = null,
     val playbackSync: RemotePlaybackSync? = null,
+    val roomStatuses: List<RemoteRoomStatus> = emptyList(),
+    val roomStatusesSynced: Boolean = false,
 )
 
 class HttpAuthException(
@@ -348,6 +367,15 @@ object SupabaseClient {
                         "/rest/v1/drink_photos?removed=eq.false&select=*&order=created_at.desc&limit=10",
                     )
                 }
+                val roomStatusesDef = async {
+                    runCatching {
+                        executePostgrest(
+                            context,
+                            "GET",
+                            "/rest/v1/room_statuses?select=*&order=sort_order.asc,created_at.asc",
+                        )
+                    }
+                }
 
                 if (approvedDef.await() != "true") {
                     throw HttpAuthException(403, "Access denied.")
@@ -363,6 +391,13 @@ object SupabaseClient {
                 val recArr = JSONArray(recDef.await().ifBlank { "[]" })
                 val stationsArr = JSONArray(stationsDef.await().ifBlank { "[]" })
                 val photosArr = JSONArray(photosDef.await().ifBlank { "[]" })
+                val roomStatusesResult = roomStatusesDef.await()
+                val roomStatusesSynced = roomStatusesResult.isSuccess
+                val roomStatusesParsed = roomStatusesResult.getOrNull()?.let { raw ->
+                    runCatching { parseRoomStatuses(JSONArray(raw.ifBlank { "[]" })) }.getOrNull()
+                }
+                val finalRoomStatusesSynced = roomStatusesSynced && roomStatusesParsed != null
+                val finalRoomStatuses = roomStatusesParsed.orEmpty()
 
                 var nowPlayingObj: JSONObject? = null
                 val queuedArr = JSONArray()
@@ -418,7 +453,10 @@ object SupabaseClient {
                 if (partyObj != null) root.put("party_state", partyObj)
                 if (nowPlayingObj != null) root.put("now_playing", nowPlayingObj)
 
-                val parsed = parseSnapshot(root)
+                val parsed = parseSnapshot(root).copy(
+                    roomStatuses = finalRoomStatuses,
+                    roomStatusesSynced = finalRoomStatusesSynced,
+                )
                 if (partyObj != null) {
                     SupabaseConfig.updateSyncedWebUrl(context, parsed.party?.webUrl)
                 }
@@ -830,6 +868,99 @@ object SupabaseClient {
 
     suspend fun stopActivity(context: Context): Result<Unit> = runApi {
         executePostgrest(context, "POST", "/rest/v1/rpc/stop_activity", "{}")
+    }
+
+    internal fun parseRoomStatuses(arr: JSONArray): List<RemoteRoomStatus> =
+        arr.toObjectList().mapNotNull { obj ->
+            val id = obj.optString("id").trim()
+            val label = obj.optString("label").trim()
+            if (id.isEmpty() || label.isEmpty()) return@mapNotNull null
+            RemoteRoomStatus(
+                id = id,
+                label = label,
+                emoji = obj.optString("emoji").trim().ifBlank { "✨" },
+                groupLabel = obj.optString("group_label").ifBlank { obj.optString("groupLabel") }.trim().ifBlank { "Custom" },
+                sortOrder = obj.optInt("sort_order", obj.optInt("sortOrder", 0)),
+                removed = obj.optBoolean("removed", false),
+            )
+        }
+
+    internal fun parseActivityStats(arr: JSONArray): List<RemoteActivityStat> =
+        arr.toObjectList().mapNotNull { obj ->
+            val userId = obj.optString("user_id").ifBlank { obj.optString("userId") }.trim()
+            val activity = obj.optString("activity").trim()
+            if (userId.isEmpty() || activity.isEmpty()) return@mapNotNull null
+            RemoteActivityStat(
+                userId = userId,
+                activity = activity,
+                seconds = obj.optLong("seconds", 0L),
+                sessions = obj.optLong("sessions", 0L),
+                longestSeconds = obj.optLong("longest_seconds", obj.optLong("longestSeconds", 0L)),
+            )
+        }
+
+    suspend fun fetchActivityStats(
+        context: Context,
+        fromIso: String = "1970-01-01T00:00:00.000Z",
+    ): Result<List<RemoteActivityStat>> = withContext(Dispatchers.IO) {
+        try {
+            val raw = executePostgrest(
+                context = context,
+                method = "POST",
+                pathWithQuery = "/rest/v1/rpc/activity_stats",
+                body = JSONObject().put("p_from", fromIso).toString(),
+            )
+            Result.success(parseActivityStats(JSONArray(raw.ifBlank { "[]" })))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addRoomStatus(
+        context: Context,
+        id: String,
+        label: String,
+        emoji: String,
+        groupLabel: String,
+        sortOrder: Int,
+    ): Result<Unit> = runApi {
+        val uid = requireSessionUserId(context)
+        executePostgrest(
+            context = context,
+            method = "POST",
+            pathWithQuery = "/rest/v1/room_statuses",
+            body = JSONObject()
+                .put("id", id)
+                .put("label", label)
+                .put("emoji", emoji)
+                .put("group_label", groupLabel)
+                .put("sort_order", sortOrder)
+                .put("removed", false)
+                .put("created_by", uid)
+                .put("updated_at", nowIsoTimestamp())
+                .toString(),
+            prefer = "return=minimal",
+        )
+    }
+
+    suspend fun updateRoomStatus(
+        context: Context,
+        id: String,
+        patch: JSONObject,
+    ): Result<Unit> = runApi {
+        val body = JSONObject(patch.toString())
+        if (!body.has("updated_at")) {
+            body.put("updated_at", nowIsoTimestamp())
+        }
+        executePostgrest(
+            context = context,
+            method = "PATCH",
+            pathWithQuery = "/rest/v1/room_statuses?id=eq.${encodeFilterValue(id)}",
+            body = body.toString(),
+            prefer = "return=minimal",
+        )
     }
 
     suspend fun updateProfile(context: Context, patch: JSONObject): Result<Unit> = runApi {

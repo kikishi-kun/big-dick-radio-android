@@ -93,7 +93,7 @@ fun StatsDialog(state: StudioUiState, onDismiss: () -> Unit) {
                     item { Text("No activity sessions logged yet.", style = MaterialTheme.typography.bodySmall, color = TextSecondary) }
                 } else {
                     items(totals, key = { it.key }) { (actId, secs) ->
-                        val act = StudioCatalog.activityOf(actId)
+                        val act = StudioCatalog.activityOf(actId, state.allRoomStatuses)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -129,6 +129,7 @@ fun SettingsDialog(
     onDismiss: () -> Unit,
     onOpenAppUpdates: () -> Unit = {},
     onOpenWebApp: (String) -> Unit = {},
+    onOpenStatusManager: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val backend = state.backendStatus
@@ -251,6 +252,42 @@ fun SettingsDialog(
                                     },
                                     color = updateAccent,
                                 )
+                            }
+                        }
+                    }
+                }
+                item {
+                    val statusAccent = if (state.roomStatusesSynced) EmeraldLive else BeerAmber
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CarbonChip,
+                        border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Room Statuses", style = MaterialTheme.typography.labelLarge, color = statusAccent)
+                            Text(
+                                text = "${state.activeRoomStatuses.size} active statuses",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextPrimary,
+                            )
+                            if (!state.roomStatusesSynced) {
+                                Text(
+                                    text = "Using built-in fallback list until the room_statuses migration is applied in Supabase.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BeerAmber,
+                                )
+                            }
+                            TextButton(
+                                onClick = onOpenStatusManager,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_manage_statuses_button"),
+                            ) {
+                                Text("Manage Statuses", color = statusAccent)
                             }
                         }
                     }

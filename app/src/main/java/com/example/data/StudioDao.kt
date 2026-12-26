@@ -99,6 +99,18 @@ interface StudioDao {
     @Query("DELETE FROM activity_sessions")
     suspend fun clearActivitySessions()
 
+    @Query("SELECT * FROM room_statuses ORDER BY sortOrder ASC, label ASC")
+    fun observeRoomStatuses(): Flow<List<RoomStatusEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRoomStatus(status: RoomStatusEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRoomStatuses(statuses: List<RoomStatusEntity>)
+
+    @Query("DELETE FROM room_statuses")
+    suspend fun clearRoomStatuses()
+
     @Query("SELECT * FROM rumble_matches ORDER BY createdAt DESC LIMIT 30")
     fun observeRumbleMatches(): Flow<List<RumbleMatchEntity>>
 

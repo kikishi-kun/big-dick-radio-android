@@ -111,10 +111,14 @@ import com.example.notifications.NotificationCenter
 import com.example.notifications.RoomNotificationManager
 import com.example.ui.StudioViewModel
 import com.example.ui.components.BeerCheerDialog
+import com.example.ui.components.DiscordPresenceBar
+import com.example.ui.components.DiscordStatusPickerSheet
 import com.example.ui.components.HeaderOmnibarPill
+import com.example.ui.components.MemberStatusBottomSheet
 import com.example.ui.components.MiniRadioPlayerBar
 import com.example.ui.components.OmnibarSearchOverlay
 import com.example.ui.components.ReactionBurstOverlay
+import com.example.ui.components.StatusManagerSheet
 import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.AppUpdateHeaderTitle
 import com.example.ui.screens.ChatScreen
@@ -393,6 +397,9 @@ private fun AuthenticatedStudioApp(
     }
     var showStats by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showStatusPicker by remember { mutableStateOf(false) }
+    var showMemberStatus by remember { mutableStateOf(false) }
+    var showStatusManager by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showOmnibar by remember { mutableStateOf(false) }
@@ -595,6 +602,15 @@ private fun AuthenticatedStudioApp(
                         onClick = { showOmnibar = true },
                         modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
                     )
+                    DiscordPresenceBar(
+                        state = state,
+                        onOpenMyStatusSheet = {
+                            viewModel.refreshActivityStats()
+                            showStatusPicker = true
+                        },
+                        onOpenOtherStatusSheet = { showMemberStatus = true },
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                    )
                 }
             },
             bottomBar = {
@@ -712,8 +728,6 @@ private fun AuthenticatedStudioApp(
                     RoomTab.LOUNGE -> LoungeScreen(
                         state = state,
                         onToggleParty = viewModel::togglePartyMode,
-                        onStartActivity = viewModel::startActivity,
-                        onStopActivity = viewModel::stopActivity,
                         onAdjustDrinks = viewModel::adjustDrinks,
                         onAdjustWater = viewModel::adjustWater,
                         onToggleMeal = viewModel::toggleMeal,
@@ -735,6 +749,45 @@ private fun AuthenticatedStudioApp(
 
         BeerCheerDialog(event = state.beerCheer, onDismiss = viewModel::dismissBeerCheer)
 
+        if (showStatusPicker) {
+            DiscordStatusPickerSheet(
+                state = state,
+                onSelectStatus = viewModel::startActivity,
+                onClearStatus = viewModel::stopActivity,
+                onOpenStats = { showStats = true },
+                onOpenStatusManager = { showStatusManager = true },
+                onDismiss = { showStatusPicker = false },
+            )
+        }
+        LaunchedEffect(showMemberStatus, state.otherActiveSession) {
+            if (showMemberStatus && state.otherActiveSession == null) {
+                showMemberStatus = false
+            }
+        }
+        if (showMemberStatus) {
+            val otherUser = state.activeUser.other()
+            val otherSession = state.otherActiveSession
+            if (otherSession != null) {
+                MemberStatusBottomSheet(
+                    user = otherUser,
+                    displayName = state.displayNameOf(otherUser),
+                    session = otherSession,
+                    catalog = state.allRoomStatuses,
+                    nowMs = state.nowMs,
+                    onDismiss = { showMemberStatus = false },
+                )
+            }
+        }
+        if (showStatusManager) {
+            StatusManagerSheet(
+                state = state,
+                onAddStatus = viewModel::addRoomStatus,
+                onUpdateStatus = viewModel::updateRoomStatus,
+                onRemoveStatus = viewModel::removeRoomStatus,
+                onRestoreStatus = viewModel::restoreRoomStatus,
+                onDismiss = { showStatusManager = false },
+            )
+        }
         if (showStats) {
             StatsDialog(state = state, onDismiss = { showStats = false })
         }
@@ -764,6 +817,10 @@ private fun AuthenticatedStudioApp(
                             viewModel.onGoogleAuthError("Couldn't open $safeUrl in a browser.")
                         }
                     }
+                },
+                onOpenStatusManager = {
+                    showSettings = false
+                    showStatusManager = true
                 },
             )
         }

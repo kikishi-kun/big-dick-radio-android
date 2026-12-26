@@ -56,6 +56,25 @@ data class ActivitySessionEntity(
     val endedAt: Long? = null,
 )
 
+@Entity(tableName = "room_statuses")
+data class RoomStatusEntity(
+    @PrimaryKey val id: String,
+    val label: String,
+    val emoji: String,
+    val groupLabel: String,
+    val sortOrder: Int = 0,
+    val removed: Boolean = false,
+) {
+    fun toCatalogItem(): RoomStatusItem = RoomStatusItem(
+        id = id,
+        label = label,
+        emoji = emoji,
+        groupLabel = groupLabel,
+        sortOrder = sortOrder,
+        removed = removed,
+    )
+}
+
 @Entity(tableName = "rumble_matches")
 data class RumbleMatchEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
