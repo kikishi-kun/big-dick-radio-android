@@ -58,6 +58,9 @@ class SupabaseRealtimeProtocolTest {
 
         val pgChanges = config.getJSONArray("postgres_changes")
         assertEquals(SupabaseRealtimeClient.SUBSCRIBED_TABLES.size, pgChanges.length())
+        assertTrue(SupabaseRealtimeClient.SUBSCRIBED_TABLES.contains("cuntybets_wallets"))
+        assertTrue(SupabaseRealtimeClient.SUBSCRIBED_TABLES.contains("cuntybets_bets"))
+        assertTrue(SupabaseRealtimeClient.SUBSCRIBED_TABLES.contains("cuntybets_events"))
         assertEquals("profiles", pgChanges.getJSONObject(0).getString("table"))
         assertEquals("public", pgChanges.getJSONObject(0).getString("schema"))
         assertEquals("*", pgChanges.getJSONObject(0).getString("event"))

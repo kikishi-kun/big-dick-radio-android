@@ -72,8 +72,6 @@ class UserAccessControlTest {
                 activeUserId = RoomUser.TEXAS.id,
                 rafaelDisplayName = "rafael967",
                 texasDisplayName = "kikishi",
-                rafaelStatusesCsv = "caffeinated",
-                texasStatusesCsv = "hydrated",
             ),
             activeUserIdVerified = RoomUser.TEXAS.id,
         )
@@ -88,10 +86,6 @@ class UserAccessControlTest {
         assertEquals("kikishi", state.displayNameOf(RoomUser.TEXAS))
         assertEquals("rafael967", state.displayNameOf(RoomUser.RAFAEL))
         assertEquals("Room member", state.displayNameOfId(""))
-
-        assertEquals(setOf("hydrated"), state.statusesFor(RoomUser.TEXAS))
-        assertEquals(setOf("caffeinated"), state.statusesFor(RoomUser.RAFAEL))
-        assertEquals(setOf("hydrated"), state.activeStatusKeys)
     }
 
     @Test

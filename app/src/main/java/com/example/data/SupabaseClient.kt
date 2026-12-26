@@ -1185,6 +1185,41 @@ object SupabaseClient {
         )
     }
 
+    suspend fun fetchCuntyBetsTables(
+        context: Context,
+    ): Triple<List<CuntyBetsWallet>, List<CuntyBetsBet>, List<CuntyBetsEvent>> = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val walletsDef = async {
+                executePostgrest(
+                    context = context,
+                    method = "GET",
+                    pathWithQuery = "/rest/v1/cuntybets_wallets?select=*&order=balance_cents.desc,bets_won.desc",
+                )
+            }
+            val betsDef = async {
+                executePostgrest(
+                    context = context,
+                    method = "GET",
+                    pathWithQuery = "/rest/v1/cuntybets_bets?select=*&order=created_at.desc&limit=120",
+                )
+            }
+            val eventsDef = async {
+                executePostgrest(
+                    context = context,
+                    method = "GET",
+                    pathWithQuery = "/rest/v1/cuntybets_events?select=*&order=created_at.desc&limit=40",
+                )
+            }
+            val walletsArr = JSONArray(walletsDef.await().ifBlank { "[]" })
+            val betsArr = JSONArray(betsDef.await().ifBlank { "[]" })
+            val eventsArr = JSONArray(eventsDef.await().ifBlank { "[]" })
+            val wallets = walletsArr.toObjectList().mapNotNull { CuntyBetsEngine.parseWallet(it) }
+            val bets = betsArr.toObjectList().mapNotNull { CuntyBetsEngine.parseBet(it) }
+            val events = eventsArr.toObjectList().mapNotNull { CuntyBetsEngine.parseEvent(it) }
+            Triple(wallets, bets, events)
+        }
+    }
+
     // ── Direct YouTube Search, Public oEmbed & Thumbnails ───────────────────
 
     suspend fun fetchLinkMeta(context: Context, url: String): Result<JSONObject> = withContext(Dispatchers.IO) {

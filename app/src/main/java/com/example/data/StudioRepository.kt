@@ -11,7 +11,6 @@ class StudioRepository(private val dao: StudioDao) {
     val customStations: Flow<List<CustomStationEntity>> = dao.observeCustomStations()
     val activitySessions: Flow<List<ActivitySessionEntity>> = dao.observeActivitySessions()
     val roomStatuses: Flow<List<RoomStatusEntity>> = dao.observeRoomStatuses()
-    val rumbleMatches: Flow<List<RumbleMatchEntity>> = dao.observeRumbleMatches()
 
     suspend fun ensureInitialized() {
         if (dao.getRoomState() == null) {
@@ -222,17 +221,6 @@ class StudioRepository(private val dao: StudioDao) {
         lastRoomStatusSig = statuses.hashCode()
     }
 
-    suspend fun recordRumbleMatch(match: RumbleMatchEntity, newBucks: Int) {
-        dao.insertRumbleMatch(match)
-        updateRoomState { state ->
-            state.copy(
-                buzzBucks = newBucks,
-                rafaelWins = state.rafaelWins + if (match.winner == RoomUser.RAFAEL.id) 1 else 0,
-                texasWins = state.texasWins + if (match.winner == RoomUser.TEXAS.id) 1 else 0,
-            )
-        }
-    }
-
     data class SyncedIdMaps(
         val queueLocalToRemote: Map<Long, String>,
         val recLocalToRemote: Map<Long, String>,
@@ -276,7 +264,6 @@ class StudioRepository(private val dao: StudioDao) {
         dao.clearCustomStations()
         dao.clearActivitySessions()
         dao.clearRoomStatuses()
-        dao.clearRumbleMatches()
         dao.saveRoomState(RoomStateEntity())
     }
 

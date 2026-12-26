@@ -83,7 +83,7 @@ fun StatsDialog(state: StudioUiState, onDismiss: () -> Unit) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatMiniCard("Drinks", "${state.roomState.rafaelDrinks + state.roomState.texasDrinks}", Modifier.weight(1f))
                         StatMiniCard("Water", "${state.roomState.rafaelWater + state.roomState.texasWater}", Modifier.weight(1f))
-                        StatMiniCard("Matches", "${state.rumbleMatches.size}", Modifier.weight(1f))
+                        StatMiniCard("Radio Coins", com.example.data.CuntyBetsEngine.formatRadioCoins(state.myCuntyBetsBalanceCents), Modifier.weight(1f))
                     }
                 }
                 item {

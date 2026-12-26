@@ -88,19 +88,6 @@ sealed class StatusDraftResult {
     data class Invalid(val error: String) : StatusDraftResult()
 }
 
-data class LifeStatusDef(
-    val key: String,
-    val icon: String,
-    val label: String,
-    val effect: String,
-    val tip: String,
-    val strMod: Int = 0,
-    val spdMod: Int = 0,
-    val endMod: Int = 0,
-    val chaosMod: Int = 0,
-    val luckMod: Int = 0,
-)
-
 data class DealItem(
     val name: String,
     val price: String,
@@ -125,8 +112,6 @@ object StudioCatalog {
     const val REQUIRED_SLEEP_MINUTES = 480
     const val WATER_DAILY_GOAL = 8
     const val MIN_TOP_REACTIONS = 10
-    const val START_BUCKS = 400
-    const val BAILOUT_BUCKS = 100
 
     val QUICK_EMOJIS = listOf("😂", "🔥", "❤️", "😭", "🍺", "🎉", "😎", "👀", "💎", "🎶", "💀", "🙌")
 
@@ -885,17 +870,6 @@ object StudioCatalog {
             else -> null
         }
     }
-
-    val LIFE_STATUSES: List<LifeStatusDef> = listOf(
-        LifeStatusDef("hydrated", "💧", "Hydrated", "+5 Endurance", "Had water — lasts longer.", endMod = 5),
-        LifeStatusDef("refueled", "🥨", "Refueled", "+5 Speed", "A snack keeps the pace crisp.", spdMod = 5),
-        LifeStatusDef("good_vibes", "🍻", "Good Vibes", "+4 Luck", "A cheers lifts the room.", luckMod = 4),
-        LifeStatusDef("caffeinated", "☕", "Caffeinated", "+5 Speed, +2 Str", "Coffee buff active.", spdMod = 5, strMod = 2),
-        LifeStatusDef("well_fed", "🍝", "Well Fed", "+6 Endurance", "Proper meal armor.", endMod = 6),
-        LifeStatusDef("fresh_air", "🌿", "Fresh Air", "+3 Luck, +3 End", "Walked outside briefly.", luckMod = 3, endMod = 3),
-        LifeStatusDef("post_work", "🎉", "Post-Work", "+6 Chaos, +3 Luck", "Clocked out. Wild card.", chaosMod = 6, luckMod = 3),
-        LifeStatusDef("sleep_debt", "😴", "Sleep Debt", "-4 Spd, -3 Str", "Short on sleep.", spdMod = -4, strMod = -3),
-    )
 
     val SUPERMARKET_DEALS: List<StoreDealSnapshot> = listOf(
         StoreDealSnapshot(

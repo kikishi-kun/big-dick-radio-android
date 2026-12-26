@@ -31,7 +31,6 @@ val XmasCrimson = Color(0xFFDC2626)
 val XmasPine = Color(0xFF16A34A)
 val WaterBlue = Color(0xFF38BDF8)
 val ChaosOrange = Color(0xFFF97316)
-val VioletRumble = Color(0xFFA855F7)
 
 // Fighter corner accents
 val CornerRed = Color(0xFFFF3B5C)

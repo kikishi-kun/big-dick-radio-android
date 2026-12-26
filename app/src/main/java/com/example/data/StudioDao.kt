@@ -84,9 +84,6 @@ interface StudioDao {
     @Query("SELECT COUNT(*) FROM activity_sessions")
     suspend fun countActivitySessions(): Int
 
-    @Query("DELETE FROM rumble_matches")
-    suspend fun clearRumbleMatches()
-
     @Query("DELETE FROM queue_items")
     suspend fun clearQueue()
 
@@ -110,10 +107,4 @@ interface StudioDao {
 
     @Query("DELETE FROM room_statuses")
     suspend fun clearRoomStatuses()
-
-    @Query("SELECT * FROM rumble_matches ORDER BY createdAt DESC LIMIT 30")
-    fun observeRumbleMatches(): Flow<List<RumbleMatchEntity>>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRumbleMatch(match: RumbleMatchEntity)
 }

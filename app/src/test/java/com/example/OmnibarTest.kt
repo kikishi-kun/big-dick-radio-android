@@ -65,8 +65,14 @@ class OmnibarTest {
         assertNull(rfm.mediaLink)
         assertTrue(rfm.stations.any { it.id == "rfm" })
 
+        val cunty = OmnibarSearchEngine.searchLocal("cuntybets", StudioCatalog.BUILTIN_STATIONS)
+        assertTrue(cunty.tabs.any { it.id == "cuntybets" })
+
+        val soccer = OmnibarSearchEngine.searchLocal("soccer", StudioCatalog.BUILTIN_STATIONS)
+        assertTrue(soccer.tabs.any { it.id == "cuntybets" })
+
         val rumble = OmnibarSearchEngine.searchLocal("rumble", StudioCatalog.BUILTIN_STATIONS)
-        assertTrue(rumble.tabs.any { it.id == "rumble" })
+        assertTrue(rumble.tabs.isEmpty())
     }
 
     @Test

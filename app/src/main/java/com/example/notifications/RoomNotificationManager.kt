@@ -33,7 +33,7 @@ object RoomNotificationManager {
             "Big Dick Radio Room Alerts",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Live status, radio, video queue, chat, cheers, rumble, and recommendation alerts"
+            description = "Live status, radio, video queue, chat, cheers, CuntyBets, and recommendation alerts"
         }
         val soundboardChannel = NotificationChannel(
             CHANNEL_SOUNDBOARD,

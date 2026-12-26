@@ -75,19 +75,6 @@ data class RoomStatusEntity(
     )
 }
 
-@Entity(tableName = "rumble_matches")
-data class RumbleMatchEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val winner: String,
-    val loser: String,
-    val stationName: String,
-    val betAmount: Int,
-    val pickedFighter: String,
-    val payout: Int,
-    val summary: String,
-    val createdAt: Long = System.currentTimeMillis(),
-)
-
 @Entity(tableName = "room_state")
 data class RoomStateEntity(
     @PrimaryKey val id: Int = 1,
@@ -110,12 +97,7 @@ data class RoomStateEntity(
     val texasWake: String = "09:15",
     val rafaelDisplayName: String = RoomUser.RAFAEL.displayName,
     val texasDisplayName: String = RoomUser.TEXAS.displayName,
-    val buzzBucks: Int = StudioCatalog.START_BUCKS,
-    val rafaelWins: Int = 0,
-    val texasWins: Int = 0,
     val favoriteStationIdsCsv: String = "comercial,listen-moe,nightride,groove-salad",
     val recentStationIdsCsv: String = "",
-    val rafaelStatusesCsv: String = "hydrated,caffeinated",
-    val texasStatusesCsv: String = "",
     val watchTimeSeconds: Long = 0L,
 )

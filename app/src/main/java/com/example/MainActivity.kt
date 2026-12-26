@@ -53,17 +53,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Celebration
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MonetizationOn
 import androidx.compose.material.icons.outlined.Radio
-import androidx.compose.material.icons.outlined.SportsMma
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SportsMma
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -116,7 +116,6 @@ import com.example.auth.OAuthCallbackEvent
 import com.example.auth.SupabaseAuthManager
 import com.example.data.BackendConnectionState
 import com.example.data.RemoteMe
-import com.example.data.RoomUser
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
 import com.example.data.SupabaseClient
@@ -138,12 +137,12 @@ import com.example.ui.components.StatusManagerSheet
 import com.example.ui.screens.AppUpdateDialog
 import com.example.ui.screens.AppUpdateHeaderTitle
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.CuntyBetsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IncognitoSignInScreen
 import com.example.ui.screens.LoungeScreen
 import com.example.ui.screens.NotificationsDialog
 import com.example.ui.screens.RadioScreen
-import com.example.ui.screens.RumbleScreen
 import com.example.ui.screens.SettingsDialog
 import com.example.ui.screens.StatsDialog
 import com.example.ui.screens.WhatsNewDialog
@@ -181,7 +180,7 @@ enum class RoomTab(
     RADIO("Radio", Icons.Rounded.Radio, Icons.Outlined.Radio),
     CHAT("Chat", Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline),
     LOUNGE("Lounge", Icons.Rounded.Celebration, Icons.Outlined.Celebration),
-    RUMBLE("Rumble", Icons.Rounded.SportsMma, Icons.Outlined.SportsMma),
+    CUNTYBETS("Bets", Icons.Rounded.MonetizationOn, Icons.Outlined.MonetizationOn),
 }
 
 class MainActivity : ComponentActivity() {
@@ -536,6 +535,11 @@ private fun AuthenticatedStudioApp(
     LaunchedEffect(pagerState.currentPage) {
         focusManager.clearFocus()
     }
+    LaunchedEffect(activeTab) {
+        if (activeTab == RoomTab.CUNTYBETS) {
+            viewModel.ensureCuntyBetsFresh()
+        }
+    }
     var showStats by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStatusPicker by remember { mutableStateOf(false) }
@@ -839,7 +843,8 @@ private fun AuthenticatedStudioApp(
                         tabs.forEach { tab ->
                             val selected = activeTab == tab
                             val showDot = (tab == RoomTab.RADIO && state.radioState.status == PlaybackStatus.PLAYING) ||
-                                (tab == RoomTab.LOUNGE && state.roomState.partyMode)
+                                (tab == RoomTab.LOUNGE && state.roomState.partyMode) ||
+                                (tab == RoomTab.CUNTYBETS && state.cuntyBets.liveMatchCount > 0)
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { navigateToTab(tab) },
@@ -849,7 +854,10 @@ private fun AuthenticatedStudioApp(
                                         badge = {
                                             if (showDot) {
                                                 Badge(
-                                                    containerColor = if (tab == RoomTab.RADIO) LiveRed else PartyMagenta,
+                                                    containerColor = when (tab) {
+                                                        RoomTab.RADIO, RoomTab.CUNTYBETS -> LiveRed
+                                                        else -> PartyMagenta
+                                                    },
                                                     modifier = Modifier.size(8.dp),
                                                 )
                                             }
@@ -869,7 +877,11 @@ private fun AuthenticatedStudioApp(
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = if (tab == RoomTab.RADIO) LiveRed else StudioBlue,
+                                    selectedIconColor = when (tab) {
+                                        RoomTab.RADIO -> LiveRed
+                                        RoomTab.CUNTYBETS -> BeerAmber
+                                        else -> StudioBlue
+                                    },
                                     selectedTextColor = TextPrimary,
                                     indicatorColor = CarbonChip,
                                     unselectedIconColor = TextSecondary,
@@ -935,13 +947,14 @@ private fun AuthenticatedStudioApp(
                         onToggleMeal = viewModel::toggleMeal,
                         onSaveSleep = viewModel::updateSleepTimes,
                     )
-                    RoomTab.RUMBLE -> RumbleScreen(
+                    RoomTab.CUNTYBETS -> CuntyBetsScreen(
                         state = state,
-                        rafaelStats = viewModel.computeFighterStats(RoomUser.RAFAEL),
-                        texasStats = viewModel.computeFighterStats(RoomUser.TEXAS),
-                        onToggleLifeStatus = viewModel::toggleLifeStatus,
-                        onStartMatch = viewModel::startRumbleMatch,
-                        onClaimBailout = viewModel::claimBailout,
+                        onRefresh = viewModel::refreshCuntyBets,
+                        onPlaceBet = viewModel::placeCuntyBet,
+                        onCancelBet = viewModel::cancelCuntyBet,
+                        onClaimBailout = viewModel::claimCuntyBailout,
+                        onPostShout = viewModel::postCuntyShout,
+                        onShareSlipToChat = viewModel::shareCuntyBetToChat,
                     )
                 }
             }

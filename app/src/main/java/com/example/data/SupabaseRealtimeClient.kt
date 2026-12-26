@@ -67,6 +67,9 @@ object SupabaseRealtimeClient {
         "recommendations",
         "radio_stations",
         "drink_photos",
+        "cuntybets_wallets",
+        "cuntybets_bets",
+        "cuntybets_events",
     )
 
     internal fun buildRealtimeWsUrl(supabaseUrl: String, apiKey: String): String? {

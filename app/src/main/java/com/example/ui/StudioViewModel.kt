@@ -18,7 +18,15 @@ import com.example.auth.SupabaseAuthManager
 import com.example.data.ActivitySessionEntity
 import com.example.data.BackendConnectionState
 import com.example.data.BackendStatus
+import com.example.data.BetPick
+import com.example.data.BetStatus
 import com.example.data.ChatMessageEntity
+import com.example.data.CuntyBetsBet
+import com.example.data.CuntyBetsClient
+import com.example.data.CuntyBetsEngine
+import com.example.data.CuntyBetsStatePayload
+import com.example.data.CuntyBetsUiState
+import com.example.data.CuntyBetsWallet
 import com.example.data.CustomStationEntity
 import com.example.data.FrequentStatusItem
 import com.example.data.HttpAuthException
@@ -36,7 +44,6 @@ import com.example.data.RoomStateEntity
 import com.example.data.RoomStatusEntity
 import com.example.data.RoomStatusItem
 import com.example.data.RoomUser
-import com.example.data.RumbleMatchEntity
 import com.example.data.StatusDraftResult
 import com.example.data.StatusGroup
 import com.example.data.StudioCatalog
@@ -97,22 +104,6 @@ data class ReactionParticle(
     val createdAt: Long,
 )
 
-data class RumbleStats(
-    val strength: Int,
-    val speed: Int,
-    val endurance: Int,
-    val chaos: Int,
-    val luck: Int,
-)
-
-data class LiveRumbleFeed(
-    val isFighting: Boolean = false,
-    val rafaelHp: Int = 100,
-    val texasHp: Int = 100,
-    val lines: List<String> = emptyList(),
-    val lastWinner: String? = null,
-)
-
 data class BeerCheerEvent(
     val senderName: String,
     val totalDrinks: Int,
@@ -145,7 +136,8 @@ data class StudioUiState(
     val recommendations: List<RecommendationEntity> = emptyList(),
     val customStations: List<CustomStationEntity> = emptyList(),
     val activitySessions: List<ActivitySessionEntity> = emptyList(),
-    val rumbleMatches: List<RumbleMatchEntity> = emptyList(),
+    val cuntyBets: CuntyBetsUiState = CuntyBetsUiState(),
+    val profileIdToUser: Map<String, RoomUser> = emptyMap(),
     val radioState: RadioPlayerState = RadioPlayerState(),
     val onAirSeconds: Long = 0L,
     val sleepTimerRemainingSec: Long? = null,
@@ -154,7 +146,6 @@ data class StudioUiState(
     val videoSync: VideoPlaybackSync = VideoPlaybackSync(),
     val reactionParticles: List<ReactionParticle> = emptyList(),
     val beerCheer: BeerCheerEvent? = null,
-    val liveRumble: LiveRumbleFeed = LiveRumbleFeed(),
     val toastMessage: String? = null,
     val backendStatus: BackendStatus = BackendStatus(),
     val showAuthPrompt: Boolean = false,
@@ -201,6 +192,24 @@ data class StudioUiState(
     val otherActiveSession: ActivitySessionEntity?
         get() = if (activeUser == RoomUser.RAFAEL) activeTexasSession else activeRafaelSession
 
+    val myCuntyBetsWallet: CuntyBetsWallet?
+        get() {
+            val myUid = myRemoteUserId ?: remoteUserIdFor(activeUser) ?: return null
+            return cuntyBets.payload?.wallets?.firstOrNull { it.userId == myUid }
+        }
+
+    val myCuntyBetsBalanceCents: Int
+        get() = myCuntyBetsWallet?.balanceCents ?: CuntyBetsEngine.STARTING_BALANCE_CENTS
+
+    fun remoteUserIdFor(user: RoomUser): String? =
+        profileIdToUser.entries.firstOrNull { it.value == user }?.key
+            ?: if (user == activeUser) myRemoteUserId else null
+
+    fun displayNameForRemoteUser(remoteUid: String?): String {
+        if (remoteUid.isNullOrBlank()) return "CuntyBets"
+        return profileIdToUser[remoteUid]?.let { displayNameOf(it) } ?: "Player"
+    }
+
     fun isOwnUser(user: RoomUser): Boolean =
         activeUserIdVerified != null && activeUserIdVerified == user.id
 
@@ -216,11 +225,6 @@ data class StudioUiState(
         RoomUser.RAFAEL.id -> displayNameOf(RoomUser.RAFAEL)
         RoomUser.TEXAS.id -> displayNameOf(RoomUser.TEXAS)
         else -> "Room member"
-    }
-
-    fun statusesFor(user: RoomUser): Set<String> {
-        val csv = if (user == RoomUser.RAFAEL) roomState.rafaelStatusesCsv else roomState.texasStatusesCsv
-        return csv.split(",").filter { it.isNotBlank() }.toSet()
     }
 
     val allStations: List<RadioStation>
@@ -245,9 +249,6 @@ data class StudioUiState(
 
     val recentStationIds: List<String>
         get() = roomState.recentStationIdsCsv.split(",").filter { it.isNotBlank() }
-
-    val activeStatusKeys: Set<String>
-        get() = statusesFor(activeUser)
 
     val sortedQueue: List<QueueItemEntity>
         get() = when (queueSort) {
@@ -296,7 +297,8 @@ class StudioViewModel(
     private val _videoSync = MutableStateFlow(VideoPlaybackSync())
     private val _particles = MutableStateFlow<List<ReactionParticle>>(emptyList())
     private val _beerCheer = MutableStateFlow<BeerCheerEvent?>(null)
-    private val _liveRumble = MutableStateFlow(LiveRumbleFeed())
+    private val _cuntyBets = MutableStateFlow(CuntyBetsUiState())
+    private val _profileIdToUser = MutableStateFlow<Map<String, RoomUser>>(emptyMap())
     private val _toast = MutableStateFlow<String?>(null)
     private val _authUser = MutableStateFlow<AuthenticatedUser?>(authorizedUser)
     private val _activeUserIdVerified = MutableStateFlow<String?>(null)
@@ -304,6 +306,9 @@ class StudioViewModel(
     private val _activityStats = MutableStateFlow<List<RemoteActivityStat>>(emptyList())
     private val _myRemoteUserId = MutableStateFlow<String?>(initialRemoteMe.userId)
     private var statsLoadedOnce = false
+    private var cuntyBetsLoadedOnce = false
+    private var cuntyBetsRefreshJob: Job? = null
+    private var settledCuntyBetIds: MutableSet<String>? = null
     private var activeRealtime: SupabaseRealtimeSession? = null
     private var reconnectJob: Job? = null
     private var restPollJob: Job? = null
@@ -364,12 +369,12 @@ class StudioViewModel(
 
     private val extraPersistedFlow = combine(
         repository.activitySessions,
-        repository.rumbleMatches,
+        _cuntyBets,
         radioPlayer.state,
         _queueSort,
         _appUpdate,
-    ) { sessions, matches, radio, sort, appUpdate ->
-        ExtraBundle(sessions, matches, radio, sort, appUpdate)
+    ) { sessions, cuntyBets, radio, sort, appUpdate ->
+        ExtraBundle(sessions, cuntyBets, radio, sort, appUpdate)
     }
 
     private val ephemeralFlow = combine(
@@ -384,12 +389,12 @@ class StudioViewModel(
 
     private val overlaysFlow = combine(
         _beerCheer,
-        _liveRumble,
+        _profileIdToUser,
         _toast,
         _backendStatus,
         _showAuthPrompt,
-    ) { cheer, rumble, toast, backend, showAuth ->
-        OverlayBundle(cheer, rumble, toast, backend, showAuth)
+    ) { cheer, profileMap, toast, backend, showAuth ->
+        OverlayBundle(cheer, profileMap, toast, backend, showAuth)
     }
 
     private val statusCatalogBundleFlow = combine(
@@ -438,7 +443,8 @@ class StudioViewModel(
             recommendations = persisted.recs,
             customStations = persisted.custom,
             activitySessions = extra.sessions,
-            rumbleMatches = extra.matches,
+            cuntyBets = extra.cuntyBets,
+            profileIdToUser = overlays.profileIdToUser,
             radioState = extra.radio,
             onAirSeconds = eph.onAir,
             sleepTimerRemainingSec = eph.sleep,
@@ -447,7 +453,6 @@ class StudioViewModel(
             videoSync = notif.videoSync,
             reactionParticles = eph.particles,
             beerCheer = overlays.cheer,
-            liveRumble = overlays.rumble,
             toastMessage = overlays.toast,
             backendStatus = overlays.backendStatus,
             showAuthPrompt = overlays.showAuthPrompt,
@@ -538,6 +543,11 @@ class StudioViewModel(
                             }
                         }
                     }
+                }
+                // Periodic CuntyBets score/odds refresh (45s when live, 120s when idle)
+                val cuntyInterval = if (_cuntyBets.value.liveMatchCount > 0) 45 else 120
+                if (tickCount % cuntyInterval == 0 && hasAuthorizedSession()) {
+                    refreshCuntyBets(force = false)
                 }
                 // Periodic foreground APK update check every 5 minutes
                 if (tickCount % 300 == 0 && hasAuthorizedSession()) {
@@ -736,6 +746,12 @@ class StudioViewModel(
         if (sessionRevoked) return
         sessionRevoked = true
         disconnectRealtime()
+        cuntyBetsRefreshJob?.cancel()
+        cuntyBetsRefreshJob = null
+        cuntyBetsLoadedOnce = false
+        settledCuntyBetIds = null
+        _cuntyBets.value = CuntyBetsUiState()
+        _profileIdToUser.value = emptyMap()
         radioPlayer.stop()
         lastRestSyncOk = false
         remoteUserId = null
@@ -1013,11 +1029,41 @@ class StudioViewModel(
                             _backendStatus.update { it.copy(webUrl = effective) }
                         }
                         "activity_sessions" -> refreshActivityStats()
+                        "cuntybets_wallets", "cuntybets_bets", "cuntybets_events" -> {
+                            if (event.table == "cuntybets_bets" &&
+                                event.eventType.equals("INSERT", ignoreCase = true) &&
+                                record != null
+                            ) {
+                                val betUserId = record.optString("user_id")
+                                if (betUserId.isNotBlank() && betUserId != remoteUserId) {
+                                    val who = uiState.value.displayNameForRemoteUser(betUserId)
+                                    val amountCents = record.optInt("amount_cents", 0)
+                                    val home = record.optString("home_team").ifBlank { "Home" }
+                                    val away = record.optString("away_team").ifBlank { "Away" }
+                                    val odds = record.optDouble("locked_odds", 1.0).takeIf { it.isFinite() } ?: 1.0
+                                    val betId = record.optString("id").ifBlank { "${System.currentTimeMillis()}" }
+                                    dispatchRoomAlert(
+                                        kind = NotificationKind.DUEL_AND_CUNTYBETS,
+                                        title = "🪙 $who placed a CuntyBets slip!",
+                                        body = "${CuntyBetsEngine.formatRadioCoins(amountCents)} Radio Coins on $home vs $away @ ${CuntyBetsEngine.formatOdds(odds)}×",
+                                        dedupKey = "cuntybet:$betId",
+                                        isOwnAction = false,
+                                    )
+                                }
+                            }
+                            scheduleCuntyBetsRefresh()
+                            return@launch
+                        }
                     }
                     scheduleInvalidatedSync()
                 }
                 is SupabaseRealtimeEvent.Broadcast -> {
                     when (event.event) {
+                        "room:invalidate" -> {
+                            if (event.payload.optString("key") == "cuntybets") {
+                                scheduleCuntyBetsRefresh()
+                            }
+                        }
                         "big_dick" -> handleBigDickPayload(event.payload)
                         "room:broadcast" -> {
                             val channel = event.payload.optString("channel")
@@ -1298,6 +1344,7 @@ class StudioViewModel(
         _roomStatusesSynced.value = snapshot.roomStatusesSynced
         NotificationCenter.saveRemoteUserId(appCtx, effectiveUserId)
         syncedMaps = repository.applyRemoteSnapshot(snapshot, effectiveUserId)
+        _profileIdToUser.value = syncedMaps.profileIdToUser
         _activeUserIdVerified.value = syncedMaps.myRoomUser?.id
         reconcileRemoteVideoSync(syncedMaps.playbackSync)
         reconcileRemoteRadioSync(syncedMaps.sharedRadioStationId, snapshot.customStations)
@@ -1305,6 +1352,9 @@ class StudioViewModel(
         if (!statsLoadedOnce) {
             statsLoadedOnce = true
             refreshActivityStats()
+        }
+        if (!cuntyBetsLoadedOnce) {
+            refreshCuntyBets(force = false)
         }
         lastRestSyncOk = true
         _backendStatus.update {
@@ -1423,6 +1473,14 @@ class StudioViewModel(
     }
 
     fun triggerBigDick(clipId: String? = null) {
+        triggerBigDickWithContext(context = "radio", note = null, clipId = clipId)
+    }
+
+    fun triggerBigDickWithContext(
+        context: String,
+        note: String? = null,
+        clipId: String? = null,
+    ) {
         if (!hasAuthorizedSession()) return
         val clip = if (!clipId.isNullOrBlank()) {
             SoundboardCatalog.findClip(SoundboardKind.BIG_DICK, clipId)
@@ -1433,7 +1491,11 @@ class StudioViewModel(
         val eventId = "${System.currentTimeMillis()}-${(100000..999999).random()}"
         markSoundboardSeen(eventId)
         soundboardPlayer.play(clip)
-        _toast.value = "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+        _toast.value = if (!note.isNullOrBlank()) {
+            "${clip.emoji} $note"
+        } else {
+            "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+        }
 
         val me = uiState.value.activeUser
         val payload = JSONObject()
@@ -1441,8 +1503,8 @@ class StudioViewModel(
             .put("clipId", clip.id)
             .put("userId", remoteUserId ?: me.id)
             .put("displayName", uiState.value.displayNameOf(me))
-            .put("context", "radio")
-            .put("note", JSONObject.NULL)
+            .put("context", context)
+            .put("note", note ?: JSONObject.NULL)
             .put("at", System.currentTimeMillis())
         activeRealtime?.sendBigDick(payload)
     }
@@ -2348,137 +2410,238 @@ class StudioViewModel(
         }
     }
 
-    // Radio Rumble Arena
-    fun toggleLifeStatus(key: String) {
-        val me = requireVerifiedUser() ?: return
-        viewModelScope.launch {
-            repository.updateRoomState { state ->
-                val currentCsv = if (me == RoomUser.RAFAEL) state.rafaelStatusesCsv else state.texasStatusesCsv
-                val set = currentCsv.split(",").filter { it.isNotBlank() }.toMutableSet()
-                if (!set.add(key)) set.remove(key)
-                val updatedCsv = set.joinToString(",")
-                if (me == RoomUser.RAFAEL) state.copy(rafaelStatusesCsv = updatedCsv)
-                else state.copy(texasStatusesCsv = updatedCsv)
+    // CuntyBets Sportsbook (Radio Coins)
+    fun ensureCuntyBetsFresh() {
+        if (!hasAuthorizedSession()) return
+        val cur = _cuntyBets.value
+        val now = System.currentTimeMillis()
+        val last = cur.lastLoadedAtMs
+        if (!cuntyBetsLoadedOnce || last == null || now - last > 25_000L) {
+            refreshCuntyBets(force = false)
+        }
+    }
+
+    private fun scheduleCuntyBetsRefresh() {
+        if (!hasAuthorizedSession()) return
+        cuntyBetsRefreshJob?.cancel()
+        cuntyBetsRefreshJob = viewModelScope.launch {
+            delay(350L)
+            if (hasAuthorizedSession()) {
+                refreshCuntyBets(force = false)
             }
         }
     }
 
-    fun claimBailout() {
-        requireVerifiedUser() ?: return
-        viewModelScope.launch {
-            repository.updateRoomState { state ->
-                if (state.buzzBucks < 20) state.copy(buzzBucks = state.buzzBucks + StudioCatalog.BAILOUT_BUCKS)
-                else state
-            }
-            _toast.value = "+${StudioCatalog.BAILOUT_BUCKS} Buzz Bucks bailout claimed!"
-        }
-    }
-
-    fun computeFighterStats(user: RoomUser): RumbleStats {
-        val state = uiState.value
-        val genre = state.radioState.station?.genre ?: RadioGenre.LOFI
-        var str = 50
-        var spd = 50
-        var end = 50
-        var chaos = 50
-        var luck = 50
-
-        // Genre buff from active station
-        when (genre) {
-            RadioGenre.LOFI -> end += 8
-            RadioGenre.ROCK -> { str += 7; chaos += 6 }
-            RadioGenre.ELECTRONIC -> { spd += 8; luck += 3 }
-            RadioGenre.JAZZ -> { luck += 7; spd += 4 }
-            RadioGenre.POP -> { luck += 4; end += 3 }
-            RadioGenre.AMBIENT -> { chaos -= 6; end += 5 }
-            RadioGenre.NEWS_TALK -> { spd += 3; str += 3 }
-            RadioGenre.METAL -> { str += 11; end -= 5 }
-            RadioGenre.COMEDY -> chaos += 9
-            RadioGenre.SPORTS -> { spd += 6; end += 6 }
-        }
-
-        // Apply each fighter's own life statuses
-        state.statusesFor(user).forEach { key ->
-            val def = StudioCatalog.LIFE_STATUSES.find { it.key == key } ?: return@forEach
-            str += def.strMod; spd += def.spdMod; end += def.endMod; chaos += def.chaosMod; luck += def.luckMod
-        }
-
-        // Drink / water tiny flavor buff
-        val water = if (user == RoomUser.RAFAEL) state.roomState.rafaelWater else state.roomState.texasWater
-        val drinks = if (user == RoomUser.RAFAEL) state.roomState.rafaelDrinks else state.roomState.texasDrinks
-        end += (water / 2).coerceAtMost(5)
-        chaos += drinks.coerceAtMost(8)
-
-        return RumbleStats(str, spd, end, chaos, luck)
-    }
-
-    fun startRumbleMatch(pickedFighter: RoomUser, betAmount: Int) {
-        requireVerifiedUser() ?: return
-        if (_liveRumble.value.isFighting) return
-        val state = uiState.value
-        val validBet = betAmount.coerceIn(0, state.roomState.buzzBucks)
-        val stationName = state.radioState.station?.name ?: "Studio Idle Beat"
-        val rafaelStats = computeFighterStats(RoomUser.RAFAEL)
-        val texasStats = computeFighterStats(RoomUser.TEXAS)
-
-        viewModelScope.launch {
-            var rHp = 100
-            var tHp = 100
-            val feed = mutableListOf("🎙️ Round 1 starts to $stationName!")
-            _liveRumble.value = LiveRumbleFeed(true, rHp, tHp, feed.toList(), null)
-
-            var round = 1
-            while (rHp > 0 && tHp > 0 && round <= 10) {
-                delay(550L)
-                val rPower = rafaelStats.strength + Random.nextInt(0, rafaelStats.chaos.coerceAtLeast(10))
-                val tPower = texasStats.strength + Random.nextInt(0, texasStats.chaos.coerceAtLeast(10))
-                if (rPower >= tPower) {
-                    val dmg = Random.nextInt(16, 30) + if (Random.nextInt(100) < rafaelStats.luck / 2) 8 else 0
-                    tHp = (tHp - dmg).coerceAtLeast(0)
-                    feed.add(0, "🎧 rafael967 drops a Studio Combo for -$dmg HP!")
-                } else {
-                    val dmg = Random.nextInt(16, 30) + if (Random.nextInt(100) < texasStats.luck / 2) 8 else 0
-                    rHp = (rHp - dmg).coerceAtLeast(0)
-                    feed.add(0, "🤠 texas fires back with a Crit Riff for -$dmg HP!")
-                }
-                _liveRumble.value = LiveRumbleFeed(true, rHp, tHp, feed.take(6), null)
-                round++
-            }
-
-            val winner = if (rHp >= tHp) RoomUser.RAFAEL else RoomUser.TEXAS
-            val loser = winner.other()
-            val wonBet = pickedFighter == winner
-            val payout = if (validBet == 0) 0 else if (wonBet) validBet else -validBet
-            val newBucks = (state.roomState.buzzBucks + payout).coerceAtLeast(0)
-            val summary = "${winner.emoji} ${winner.displayName} KO'd ${loser.displayName} (${if (winner == RoomUser.RAFAEL) "$rHp" else "$tHp"} HP left)"
-            feed.add(0, "🏆 $summary")
-            _liveRumble.value = LiveRumbleFeed(false, rHp, tHp, feed.take(6), winner.id)
-
-            repository.recordRumbleMatch(
-                RumbleMatchEntity(
-                    winner = winner.id,
-                    loser = loser.id,
-                    stationName = stationName,
-                    betAmount = validBet,
-                    pickedFighter = pickedFighter.id,
-                    payout = payout,
-                    summary = summary,
-                ),
-                newBucks = newBucks,
-            )
-            _toast.value = when {
-                validBet == 0 -> "${winner.displayName} wins!"
-                wonBet -> "Bet won! +$validBet Buzz Bucks"
-                else -> "Bet lost: -$validBet Buzz Bucks"
-            }
-            dispatchRoomAlert(
-                kind = NotificationKind.DUEL_AND_RUMBLE,
-                title = "Radio Rumble finished",
-                body = summary,
-                dedupKey = "rumble:${System.currentTimeMillis() / 10000L}:${winner.id}",
-                isOwnAction = false,
+    fun refreshCuntyBets(force: Boolean = false) {
+        if (!hasAuthorizedSession()) return
+        val hadPayload = _cuntyBets.value.payload != null
+        _cuntyBets.update {
+            it.copy(
+                isLoading = !hadPayload,
+                isRefreshing = hadPayload || force,
+                error = if (force) null else it.error,
             )
         }
+        viewModelScope.launch {
+            CuntyBetsClient.fetchState(getApplication(), force = force).fold(
+                onSuccess = { fetched ->
+                    cuntyBetsLoadedOnce = true
+                    val payload = fetched.payload
+                    _cuntyBets.update {
+                        it.copy(
+                            payload = payload,
+                            isLoading = false,
+                            isRefreshing = false,
+                            error = null,
+                            isReadOnlyFallback = fetched.isReadOnlyFallback,
+                            lastLoadedAtMs = System.currentTimeMillis(),
+                        )
+                    }
+                    detectNewlySettledBets(payload)
+                    if (force) {
+                        _toast.value = if (fetched.isReadOnlyFallback) {
+                            "Scores refreshed (read-only mode)"
+                        } else {
+                            "Scores & odds refreshed"
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                        return@fold
+                    }
+                    val message = err.message?.takeIf { it.isNotBlank() } ?: "Couldn't load CuntyBets right now."
+                    _cuntyBets.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            error = message,
+                        )
+                    }
+                    if (force) {
+                        _toast.value = message
+                    }
+                },
+            )
+        }
+    }
+
+    private fun detectNewlySettledBets(payload: CuntyBetsStatePayload) {
+        val myUid = _myRemoteUserId.value ?: remoteUserId ?: return
+        val mySettled = payload.bets.filter {
+            it.userId == myUid && (it.status == BetStatus.WON || it.status == BetStatus.LOST)
+        }
+        val seen = settledCuntyBetIds
+        if (seen == null) {
+            settledCuntyBetIds = mySettled.map { it.id }.toMutableSet()
+            return
+        }
+        for (bet in mySettled) {
+            if (!seen.add(bet.id)) continue
+            if (bet.status == BetStatus.WON) {
+                val payoutStr = CuntyBetsEngine.formatRadioCoins(bet.payoutCents ?: 0)
+                val title = "🏆 CuntyBets Winner! +$payoutStr Radio Coins"
+                val body = "${bet.homeTeam} ${bet.finalScore.orEmpty()} ${bet.awayTeam} @ ${CuntyBetsEngine.formatOdds(bet.lockedOdds)}×"
+                _toast.value = title
+                dispatchRoomAlert(
+                    kind = NotificationKind.DUEL_AND_CUNTYBETS,
+                    title = title,
+                    body = body,
+                    dedupKey = "cuntybet_settled:${bet.id}",
+                    isOwnAction = false,
+                )
+            } else {
+                val title = "🧂 Salty L — ${bet.homeTeam} ${bet.finalScore.orEmpty()} ${bet.awayTeam}"
+                val body = "Lost ${CuntyBetsEngine.formatRadioCoins(bet.amountCents)} Radio Coins on ${CuntyBetsEngine.pickLabel(bet.pick, bet.homeTeam, bet.awayTeam)}."
+                _toast.value = title
+                dispatchRoomAlert(
+                    kind = NotificationKind.DUEL_AND_CUNTYBETS,
+                    title = title,
+                    body = body,
+                    dedupKey = "cuntybet_settled:${bet.id}",
+                    isOwnAction = false,
+                )
+            }
+        }
+    }
+
+    fun placeCuntyBet(
+        matchId: String,
+        pick: BetPick,
+        amountCents: Int,
+        allIn: Boolean,
+        label: String,
+    ) {
+        requireVerifiedUser() ?: return
+        if (_cuntyBets.value.isMutating) return
+        _cuntyBets.update { it.copy(isMutating = true) }
+        viewModelScope.launch {
+            CuntyBetsClient.placeBet(
+                context = getApplication(),
+                matchId = matchId,
+                pick = pick,
+                amountCents = amountCents,
+                allIn = allIn,
+            ).fold(
+                onSuccess = { res ->
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    val formatted = CuntyBetsEngine.formatRadioCoins(res.amountCents)
+                    if (allIn) {
+                        triggerBigDickWithContext(
+                            context = "cuntybets",
+                            note = "ALL-IN $formatted Radio Coins on $label!",
+                        )
+                    } else {
+                        _toast.value = "🪙 Locked $formatted Radio Coins on $label"
+                    }
+                    refreshCuntyBets(force = false)
+                },
+                onFailure = { err ->
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                    } else {
+                        _toast.value = err.message ?: "Bet couldn't be placed."
+                    }
+                },
+            )
+        }
+    }
+
+    fun cancelCuntyBet(matchId: String) {
+        requireVerifiedUser() ?: return
+        if (_cuntyBets.value.isMutating) return
+        _cuntyBets.update { it.copy(isMutating = true) }
+        viewModelScope.launch {
+            CuntyBetsClient.cancelBet(getApplication(), matchId).fold(
+                onSuccess = { refunded ->
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    _toast.value = "Refunded ${CuntyBetsEngine.formatRadioCoins(refunded)} Radio Coins"
+                    refreshCuntyBets(force = false)
+                },
+                onFailure = { err ->
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                    } else {
+                        _toast.value = err.message ?: "Couldn't cancel that slip."
+                    }
+                },
+            )
+        }
+    }
+
+    fun claimCuntyBailout() {
+        requireVerifiedUser() ?: return
+        if (_cuntyBets.value.isMutating) return
+        _cuntyBets.update { it.copy(isMutating = true) }
+        viewModelScope.launch {
+            CuntyBetsClient.claimBailout(getApplication()).fold(
+                onSuccess = {
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    _toast.value = "🧂 Salty Bailout! +${CuntyBetsEngine.formatRadioCoins(CuntyBetsEngine.BAILOUT_CENTS)} Radio Coins credited."
+                    refreshCuntyBets(force = false)
+                },
+                onFailure = { err ->
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                    } else {
+                        _toast.value = err.message ?: "Bailout unavailable right now."
+                    }
+                },
+            )
+        }
+    }
+
+    fun postCuntyShout(shoutId: String) {
+        requireVerifiedUser() ?: return
+        if (_cuntyBets.value.isMutating) return
+        _cuntyBets.update { it.copy(isMutating = true) }
+        viewModelScope.launch {
+            CuntyBetsClient.postShout(getApplication(), shoutId).fold(
+                onSuccess = {
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    refreshCuntyBets(force = false)
+                },
+                onFailure = { err ->
+                    _cuntyBets.update { it.copy(isMutating = false) }
+                    if (err is HttpAuthException) {
+                        revokeSessionAndNotify()
+                    } else {
+                        _toast.value = err.message ?: "Couldn't post callout right now."
+                    }
+                },
+            )
+        }
+    }
+
+    fun shareCuntyBetToChat(bet: CuntyBetsBet) {
+        requireVerifiedUser() ?: return
+        val body = CuntyBetsEngine.buildShareSlipChatMessage(bet)
+        sendChatMessage(body)
+        _toast.value = "Flexed slip in Room Chat!"
     }
 
     private data class PersistedBundle(
@@ -2491,7 +2654,7 @@ class StudioViewModel(
 
     private data class ExtraBundle(
         val sessions: List<ActivitySessionEntity>,
-        val matches: List<RumbleMatchEntity>,
+        val cuntyBets: CuntyBetsUiState,
         val radio: RadioPlayerState,
         val sort: QueueSortMode,
         val appUpdate: AppUpdateUiState,
@@ -2507,7 +2670,7 @@ class StudioViewModel(
 
     private data class OverlayBundle(
         val cheer: BeerCheerEvent?,
-        val rumble: LiveRumbleFeed,
+        val profileIdToUser: Map<String, RoomUser>,
         val toast: String?,
         val backendStatus: BackendStatus,
         val showAuthPrompt: Boolean,

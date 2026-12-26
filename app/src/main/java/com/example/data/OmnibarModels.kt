@@ -55,7 +55,11 @@ object OmnibarSearchEngine {
         OmnibarTabTarget("radio", "Radio Studio", "radio music stations fm live sleep timer"),
         OmnibarTabTarget("chat", "Live Chat", "chat messages"),
         OmnibarTabTarget("lounge", "Lounge & Party", "lounge party drinks beer water meals sleep status"),
-        OmnibarTabTarget("rumble", "Radio Rumble Arena", "rumble fight arena bet buzz bucks game"),
+        OmnibarTabTarget(
+            "cuntybets",
+            "CuntyBets · Live Football & Radio Coins",
+            "cuntybets bet bets betting soccer football liga portugal brasileirao champions league odds radio coins saltybet",
+        ),
     )
 
     fun normalizeQuery(raw: String): String =

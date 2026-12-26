@@ -54,11 +54,11 @@ enum class NotificationKind(
         emoji = "🍺",
         defaultEnabled = true,
     ),
-    DUEL_AND_RUMBLE(
+    DUEL_AND_CUNTYBETS(
         id = "duel_and_rumble",
-        title = "Song Duel and Radio Rumble",
-        subtitle = "Match results and duel callouts",
-        emoji = "🥊",
+        title = "Song Duel & CuntyBets",
+        subtitle = "Song Duel verdicts and CuntyBets Radio Coins slips & payouts",
+        emoji = "🪙",
         defaultEnabled = true,
     ),
     PICTURES_AND_RECS(
