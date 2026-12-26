@@ -1,9 +1,12 @@
 package com.example
 
+import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.SupabaseConfig
 import com.example.notifications.AntiSpamDecision
 import com.example.notifications.NotificationAntiSpamGuard
 import com.example.notifications.NotificationKind
@@ -276,6 +279,32 @@ class AppUpdateTest {
         assertEquals("evil.apk", AppUpdateClient.sanitizeApkFilename("../../evil.apk"))
         assertEquals("build_1.apk", AppUpdateClient.sanitizeApkFilename("dir/build 1"))
         assertEquals("app-latest.apk", AppUpdateClient.sanitizeApkFilename("..."))
+    }
+
+    @Test
+    fun updateClient_prefersSyncedPartyWebUrlAndFallsBackSafely() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        try {
+            SupabaseConfig.clearSyncedWebUrl(ctx)
+            assertEquals(
+                AppUpdateClient.DEFAULT_UPDATE_BASE_URL,
+                AppUpdateClient.resolveUpdateBaseUrl(ctx),
+            )
+
+            SupabaseConfig.updateSyncedWebUrl(ctx, "https://radio.example.com///")
+            assertEquals(
+                "https://radio.example.com",
+                AppUpdateClient.resolveUpdateBaseUrl(ctx),
+            )
+
+            SupabaseConfig.updateSyncedWebUrl(ctx, "http://evil.example")
+            assertEquals(
+                AppUpdateClient.DEFAULT_UPDATE_BASE_URL,
+                AppUpdateClient.resolveUpdateBaseUrl(ctx),
+            )
+        } finally {
+            SupabaseConfig.clearSyncedWebUrl(ctx)
+        }
     }
 
     @Test

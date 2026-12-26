@@ -1,27 +1,20 @@
 package com.example.notifications
 
 import android.content.Context
-import com.example.auth.isValidGoogleUser
-import com.example.data.CloudSqlApiClient
+import com.example.auth.SupabaseAuthManager
 import com.example.data.RemoteRoomSnapshot
 import com.example.data.StudioRepository
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 enum class BackgroundMonitorMode {
     STOPPED,
     STANDBY_FOREGROUND,
     CONNECTING,
-    CONNECTED_WS,
+    CONNECTED_REALTIME,
     POLLING_REST,
     WORKMANAGER_ONLY,
 }
@@ -30,16 +23,13 @@ data class BackgroundSyncStatus(
     val mode: BackgroundMonitorMode = BackgroundMonitorMode.STOPPED,
     val detail: String = "Background alerts idle",
     val lastCheckMs: Long? = null,
-    val fcmTokenReady: Boolean = false,
 )
 
 /**
  * Process-wide notification coordinator shared by MainActivity/StudioViewModel,
- * RoomMonitorService, RoomSyncWorker, and StudioFirebaseMessagingService.
+ * RoomMonitorService, and RoomSyncWorker.
  */
 object NotificationCenter {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     @Volatile
     private var initialized = false
     private lateinit var prefsStore: NotificationPrefsStore
@@ -70,9 +60,6 @@ object NotificationCenter {
             snapshotDiff = SnapshotNotificationDiff(appCtx)
             _settings.value = prefsStore.load()
             _inbox.value = inboxStore.load()
-            _backgroundStatus.update {
-                it.copy(fcmTokenReady = !prefsStore.loadFcmToken().isNullOrBlank())
-            }
             initialized = true
         }
     }
@@ -115,22 +102,22 @@ object NotificationCenter {
         snapshotDiff.reset()
         antiSpamGuard.resetSessionHistory()
         prefsStore.saveLastRemoteUserId(null)
-        prefsStore.saveApprovedFirebaseUid(null)
+        prefsStore.saveApprovedUserId(null)
         if (clearInbox) {
             _inbox.value = emptyList()
             inboxStore.save(emptyList())
         }
     }
 
-    fun setApprovedFirebaseUid(context: Context, uid: String?) {
+    fun setApprovedUserId(context: Context, uid: String?) {
         ensureInitialized(context)
-        prefsStore.saveApprovedFirebaseUid(uid)
+        prefsStore.saveApprovedUserId(uid)
     }
 
     fun isUidApproved(context: Context, uid: String?): Boolean {
         if (uid.isNullOrBlank()) return false
         ensureInitialized(context)
-        return prefsStore.loadApprovedFirebaseUid() == uid
+        return prefsStore.loadApprovedUserId() == uid
     }
 
     fun saveRemoteUserId(context: Context, userId: String?) {
@@ -165,8 +152,8 @@ object NotificationCenter {
         ensureInitialized(context)
         val me = snapshot.me ?: return
         if (!me.approved) return
-        val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return
-        if (!currentUser.isValidGoogleUser() || !isUidApproved(context, currentUser.uid)) return
+        val session = SupabaseAuthManager.currentSession(context) ?: return
+        if (!isUidApproved(context, session.userId)) return
         val effectiveUserId = me.userId
         prefsStore.saveLastRemoteUserId(me.userId)
         val profileMap = StudioRepository.mapProfilesToRoomUsers(snapshot.profiles)
@@ -251,32 +238,6 @@ object NotificationCenter {
             val updated = (listOf(entry) + current).take(40)
             inboxStore.save(updated)
             updated
-        }
-    }
-
-    fun saveAndRegisterFcmToken(context: Context, token: String) {
-        if (token.isBlank()) return
-        ensureInitialized(context)
-        prefsStore.saveFcmToken(token)
-        _backgroundStatus.update { it.copy(fcmTokenReady = true) }
-        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
-        val approved = user != null && user.isValidGoogleUser() && isUidApproved(context, user.uid)
-        if (approved && CloudSqlApiClient.isConfigured) {
-            scope.launch {
-                CloudSqlApiClient.registerFcmToken(token)
-            }
-        }
-    }
-
-    fun registerSavedFcmTokenIfNeeded(context: Context) {
-        ensureInitialized(context)
-        val token = prefsStore.loadFcmToken() ?: return
-        val user = runCatching { Firebase.auth.currentUser }.getOrNull()
-        val approved = user != null && user.isValidGoogleUser() && isUidApproved(context, user.uid)
-        if (approved && CloudSqlApiClient.isConfigured) {
-            scope.launch {
-                CloudSqlApiClient.registerFcmToken(token)
-            }
         }
     }
 }

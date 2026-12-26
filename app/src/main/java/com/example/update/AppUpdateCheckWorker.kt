@@ -3,11 +3,10 @@ package com.example.update
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.example.auth.SupabaseAuthManager
 import com.example.data.HttpAuthException
 import com.example.notifications.BackgroundSyncController
 import com.example.notifications.NotificationCenter
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 
 /**
  * Periodic WorkManager job that checks for new APK builds every 6 hours while signed in
@@ -26,7 +25,7 @@ class AppUpdateCheckWorker(
         if (!BackgroundSyncController.isSignedInAndApproved(ctx)) {
             return Result.success()
         }
-        if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) {
+        if (SupabaseAuthManager.currentSession(ctx) == null) {
             return Result.success()
         }
 

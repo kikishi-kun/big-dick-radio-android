@@ -10,12 +10,14 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
-import com.example.auth.getFreshFirebaseIdToken
-import com.example.data.CloudSqlApiClient
+import com.example.auth.SupabaseAuthManager
 import com.example.data.HttpAuthException
+import com.example.data.SupabaseClient
+import com.example.data.SupabaseConfig
+import com.example.data.SupabaseRealtimeClient
+import com.example.data.SupabaseRealtimeEvent
+import com.example.data.SupabaseRealtimeSession
 import com.example.update.AppUpdateCoordinator
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,15 +26,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import okhttp3.WebSocket
-import org.json.JSONObject
 
 /**
- * Keeps an authenticated room connection alive in the background so push notifications
- * fire immediately even when the app is closed or swiped away from Recents.
+ * Keeps an authenticated Supabase Realtime connection alive in the background so push
+ * notifications fire immediately even when the app is closed or swiped away from Recents.
  *
  * When MainActivity is visible in the foreground, this service enters lightweight standby
- * so StudioViewModel owns the single live WebSocket with zero duplicate connections.
+ * so StudioViewModel owns the single live Realtime socket with zero duplicate connections.
  */
 class RoomMonitorService : Service() {
     companion object {
@@ -41,20 +41,18 @@ class RoomMonitorService : Service() {
         const val ACTION_PAUSE_FROM_NOTIFICATION = "com.example.notifications.ACTION_PAUSE_FROM_NOTIFICATION"
 
         private const val POLL_INTERVAL_DISCONNECTED_MS = 15_000L
-        private const val POLL_INTERVAL_WS_404_MS = 10_000L
         private const val INVALIDATE_DEBOUNCE_MS = 350L
         private const val UPDATE_CHECK_INTERVAL_MS = 5L * 60L * 1000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var activeWebSocket: WebSocket? = null
-    private var wsConnectJob: Job? = null
+    private var activeRealtime: SupabaseRealtimeSession? = null
+    private var connectJob: Job? = null
     private var pollJob: Job? = null
     private var updateCheckJob: Job? = null
     private var reconnectJob: Job? = null
     private var invalidateSyncJob: Job? = null
     private var reconnectAttempt = 0
-    private var wsGot404 = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
@@ -91,7 +89,6 @@ class RoomMonitorService : Service() {
         }
 
         if (!promoteToForeground("Live alerts active in background")) {
-            // OS blocked FGS start right now; rely on WorkManager fallback cleanly
             BackgroundSyncController.enqueueImmediateSync(this, delaySeconds = 10L)
             NotificationCenter.updateBackgroundStatus(
                 mode = BackgroundMonitorMode.WORKMANAGER_ONLY,
@@ -107,7 +104,6 @@ class RoomMonitorService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // App was swiped away from Recents: ensure WorkManager fallback is armed and try to stay alive.
         NotificationCenter.setAppForeground(false)
         if (BackgroundSyncController.shouldRunBackground(this)) {
             BackgroundSyncController.schedulePeriodicWorker(this)
@@ -141,174 +137,149 @@ class RoomMonitorService : Service() {
             return
         }
         if (NotificationCenter.isAppForeground.value) {
-            // App UI owns the active WebSocket while on screen
             disconnectAll()
             updateServiceStatus(
                 mode = BackgroundMonitorMode.STANDBY_FOREGROUND,
                 text = "App open · Ready for background alerts",
             )
         } else {
-            // App is backgrounded or closed: take over live connection
             connectBackgroundMonitor()
             startBackgroundUpdateChecks()
         }
     }
 
     private fun connectBackgroundMonitor() {
-        if (wsConnectJob?.isActive == true || activeWebSocket != null) return
-        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return
-        if (!CloudSqlApiClient.isConfigured) return
+        if (connectJob?.isActive == true || activeRealtime != null) return
+        val session = SupabaseAuthManager.currentSession(this) ?: return
+        if (!SupabaseConfig.isConfigured) return
 
         reconnectJob?.cancel()
-        wsConnectJob = serviceScope.launch {
+        connectJob = serviceScope.launch {
             updateServiceStatus(
                 mode = BackgroundMonitorMode.CONNECTING,
-                text = "Connecting for background alerts…",
+                text = "Connecting to Supabase Realtime…",
             )
-            val token = getFreshFirebaseIdToken(forceRefresh = reconnectAttempt > 0)
+            val token = SupabaseAuthManager.getFreshAccessToken(this@RoomMonitorService, forceRefresh = reconnectAttempt > 0)
             if (token == null) {
                 startPollingFallback()
                 scheduleReconnect()
                 return@launch
             }
-            activeWebSocket = CloudSqlApiClient.openWebSocket(
-                token = token,
-                onOpen = {
-                    updateServiceStatus(
-                        mode = BackgroundMonitorMode.CONNECTING,
-                        text = "Authenticating live room alerts…",
-                    )
-                },
-                onMessage = { raw ->
-                    handleFrame(raw, firebaseUser.uid)
-                },
-                onFailure = { reason, httpCode ->
-                    activeWebSocket = null
-                    wsGot404 = httpCode == 404 || reason.contains("404")
-                    startPollingFallback()
-                    updateServiceStatus(
-                        mode = BackgroundMonitorMode.POLLING_REST,
-                        text = if (wsGot404) {
-                            "Checking room every 10s for alerts"
-                        } else {
-                            "Reconnecting · Checking room for alerts"
-                        },
-                    )
-                    scheduleReconnect(slowBackoff = wsGot404)
-                },
-                onClosed = {
-                    activeWebSocket = null
-                    if (!NotificationCenter.isAppForeground.value &&
-                        BackgroundSyncController.shouldRunBackground(this@RoomMonitorService)
-                    ) {
-                        startPollingFallback()
-                        updateServiceStatus(
-                            mode = BackgroundMonitorMode.POLLING_REST,
-                            text = "Reconnecting live room alerts…",
-                        )
-                        scheduleReconnect()
-                    }
-                },
-            )
+            activeRealtime = SupabaseRealtimeClient.connect(token) { event ->
+                handleRealtimeEvent(event, session.userId)
+            }
         }
     }
 
-    private fun handleFrame(raw: String, fallbackUid: String) {
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
-        when (json.optString("type")) {
-            "ready" -> {
+    private fun handleRealtimeEvent(event: SupabaseRealtimeEvent, userId: String) {
+        when (event) {
+            SupabaseRealtimeEvent.Joined -> {
                 reconnectAttempt = 0
-                wsGot404 = false
                 stopPollingFallback()
                 updateServiceStatus(
-                    mode = BackgroundMonitorMode.CONNECTED_WS,
+                    mode = BackgroundMonitorMode.CONNECTED_REALTIME,
                     text = "Live room alerts active",
                     lastCheckMs = System.currentTimeMillis(),
                 )
-                serviceScope.launch { pullAndProcessSnapshot(fallbackUid) }
+                serviceScope.launch { pullAndProcessSnapshot(userId) }
             }
-            "room:invalidate" -> {
+            is SupabaseRealtimeEvent.JoinError -> {
+                activeRealtime?.close()
+                activeRealtime = null
+                if (event.isAuthInvalid) {
+                    serviceScope.launch {
+                        val check = SupabaseClient.verifyAuthorizedUser(this@RoomMonitorService, userId)
+                        if (check.isFailure) {
+                            revokeAndStop()
+                        } else {
+                            startPollingFallback()
+                            scheduleReconnect()
+                        }
+                    }
+                } else {
+                    if (event.isAuthExpired) reconnectAttempt = maxOf(reconnectAttempt, 1)
+                    startPollingFallback()
+                    scheduleReconnect()
+                }
+            }
+            is SupabaseRealtimeEvent.PostgresChange -> {
                 invalidateSyncJob?.cancel()
                 invalidateSyncJob = serviceScope.launch {
                     delay(INVALIDATE_DEBOUNCE_MS)
-                    pullAndProcessSnapshot(fallbackUid)
+                    pullAndProcessSnapshot(userId)
                 }
             }
-            "big_dick" -> {
-                val payload = json.optJSONObject("payload")
-                val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
-                val note = payload?.optString("note").orEmpty()
-                val body = if (note.isNotBlank()) "$who: $note" else "$who triggered a soundboard clip"
+            is SupabaseRealtimeEvent.Broadcast -> {
                 val myRemoteId = NotificationCenter.getLastRemoteUserId(this)
-                NotificationCenter.dispatchAlert(
-                    context = this,
-                    kind = NotificationKind.SOUNDBOARD_ALERTS,
-                    title = "Soundboard alert",
-                    body = body,
-                    dedupKey = "soundboard:${payload?.optString("id") ?: System.currentTimeMillis() / 3000L}",
-                    isOwnAction = payload?.optString("userId") == myRemoteId,
-                )
-            }
-            "room:broadcast" -> {
-                val channel = json.optString("channel")
-                val event = json.optString("event")
-                val payload = json.optJSONObject("payload")
-                val myRemoteId = NotificationCenter.getLastRemoteUserId(this)
-                when (channel) {
+                when (event.event) {
                     "big_dick" -> {
-                        val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
+                        val payload = event.payload
+                        val who = payload.optString("displayName").ifBlank { "Someone" }
+                        val note = payload.optString("note")
+                        val body = if (note.isNotBlank() && note != "null") "$who: $note" else "$who triggered a soundboard clip"
                         NotificationCenter.dispatchAlert(
                             context = this,
                             kind = NotificationKind.SOUNDBOARD_ALERTS,
                             title = "Soundboard alert",
-                            body = "$who triggered $event",
-                            dedupKey = "soundboard:${payload?.optString("id") ?: System.currentTimeMillis() / 3000L}",
-                            isOwnAction = payload?.optString("userId") == myRemoteId,
-                        )
-                    }
-                    "notifications" -> {
-                        val title = payload?.optString("title").orEmpty().ifBlank { "Room update" }
-                        val body = payload?.optString("body").orEmpty().ifBlank { event }
-                        NotificationCenter.dispatchAlert(
-                            context = this,
-                            kind = NotificationKind.STATUS_CHANGES,
-                            title = title,
                             body = body,
-                            dedupKey = "broadcast:$channel:$event:${System.currentTimeMillis() / 4000L}",
-                            isOwnAction = payload?.optString("userId") == myRemoteId,
+                            dedupKey = "soundboard:${payload.optString("id").ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
+                            isOwnAction = payload.optString("userId") == myRemoteId,
                         )
                     }
-                }
-            }
-            "snapshot" -> {
-                val snapshotObj = json.optJSONObject("data") ?: json.optJSONObject("payload") ?: json
-                val snapshot = CloudSqlApiClient.parseSnapshot(snapshotObj)
-                if (!CloudSqlApiClient.isAuthorizedMe(snapshot.me, fallbackUid)) {
-                    revokeAndStop()
-                    return
-                }
-                NotificationCenter.processSnapshotForAlerts(this, snapshot, fallbackUid)
-                updateServiceStatus(
-                    mode = BackgroundMonitorMode.CONNECTED_WS,
-                    text = "Live room alerts active",
-                    lastCheckMs = System.currentTimeMillis(),
-                )
-            }
-            "error", "unauthorized", "forbidden" -> {
-                val code = json.optInt("code", json.optInt("status", 0))
-                val type = json.optString("type")
-                if (type == "unauthorized" || type == "forbidden" || code == 401 || code == 403) {
-                    revokeAndStop()
-                }
-            }
-            else -> {
-                if (json.has("queue") || json.has("party_state") || json.has("party")) {
-                    val snapshot = CloudSqlApiClient.parseSnapshot(json)
-                    if (!CloudSqlApiClient.isAuthorizedMe(snapshot.me, fallbackUid)) {
-                        revokeAndStop()
-                        return
+                    "room:broadcast" -> {
+                        val channel = event.payload.optString("channel")
+                        val evName = event.payload.optString("event")
+                        val inner = event.payload.optJSONObject("payload")
+                        when (channel) {
+                            "big_dick" -> {
+                                val who = inner?.optString("displayName").orEmpty().ifBlank { "Someone" }
+                                NotificationCenter.dispatchAlert(
+                                    context = this,
+                                    kind = NotificationKind.SOUNDBOARD_ALERTS,
+                                    title = "Soundboard alert",
+                                    body = "$who triggered $evName",
+                                    dedupKey = "soundboard:${inner?.optString("id") ?: System.currentTimeMillis() / 3000L}",
+                                    isOwnAction = inner?.optString("userId") == myRemoteId,
+                                )
+                            }
+                            "notifications" -> {
+                                val title = inner?.optString("title").orEmpty().ifBlank { "Room update" }
+                                val body = inner?.optString("body").orEmpty().ifBlank { evName }
+                                NotificationCenter.dispatchAlert(
+                                    context = this,
+                                    kind = NotificationKind.STATUS_CHANGES,
+                                    title = title,
+                                    body = body,
+                                    dedupKey = "broadcast:$channel:$evName:${System.currentTimeMillis() / 4000L}",
+                                    isOwnAction = inner?.optString("userId") == myRemoteId,
+                                )
+                            }
+                        }
                     }
-                    NotificationCenter.processSnapshotForAlerts(this, snapshot, fallbackUid)
+                }
+            }
+            is SupabaseRealtimeEvent.SystemStatus -> {
+                if (event.status == "error" && event.message.contains("expired", ignoreCase = true)) {
+                    activeRealtime?.close()
+                    activeRealtime = null
+                    reconnectAttempt = maxOf(reconnectAttempt, 1)
+                    scheduleReconnect()
+                }
+            }
+            is SupabaseRealtimeEvent.ChannelClosed,
+            is SupabaseRealtimeEvent.Failure,
+            -> {
+                activeRealtime?.close()
+                activeRealtime = null
+                if (!NotificationCenter.isAppForeground.value &&
+                    BackgroundSyncController.shouldRunBackground(this@RoomMonitorService)
+                ) {
+                    startPollingFallback()
+                    updateServiceStatus(
+                        mode = BackgroundMonitorMode.POLLING_REST,
+                        text = "Reconnecting live room alerts…",
+                    )
+                    scheduleReconnect()
                 }
             }
         }
@@ -322,23 +293,23 @@ class RoomMonitorService : Service() {
         stopSelf()
     }
 
-    private suspend fun pullAndProcessSnapshot(fallbackUid: String) {
+    private suspend fun pullAndProcessSnapshot(expectedUserId: String) {
         if (!BackgroundSyncController.shouldRunBackground(this)) return
-        CloudSqlApiClient.pullRoomSnapshot().onSuccess { snapshot ->
-            if (!CloudSqlApiClient.isAuthorizedMe(snapshot.me, fallbackUid)) {
+        SupabaseClient.pullRoomSnapshot(this).onSuccess { snapshot ->
+            if (!SupabaseClient.isAuthorizedMe(snapshot.me, expectedUserId)) {
                 revokeAndStop()
                 return@onSuccess
             }
-            NotificationCenter.processSnapshotForAlerts(this, snapshot, fallbackUid)
+            NotificationCenter.processSnapshotForAlerts(this, snapshot, expectedUserId)
             val now = System.currentTimeMillis()
-            val mode = if (activeWebSocket != null) {
-                BackgroundMonitorMode.CONNECTED_WS
+            val mode = if (activeRealtime != null) {
+                BackgroundMonitorMode.CONNECTED_REALTIME
             } else {
                 BackgroundMonitorMode.POLLING_REST
             }
             updateServiceStatus(
                 mode = mode,
-                text = if (mode == BackgroundMonitorMode.CONNECTED_WS) {
+                text = if (mode == BackgroundMonitorMode.CONNECTED_REALTIME) {
                     "Live room alerts active"
                 } else {
                     "Listening for room alerts"
@@ -356,14 +327,14 @@ class RoomMonitorService : Service() {
         if (pollJob?.isActive == true) return
         pollJob = serviceScope.launch {
             while (!NotificationCenter.isAppForeground.value &&
-                activeWebSocket == null &&
+                activeRealtime == null &&
                 BackgroundSyncController.shouldRunBackground(this@RoomMonitorService)
             ) {
-                val uid = runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                val uid = SupabaseAuthManager.currentSession(this@RoomMonitorService)?.userId
                 if (uid != null) {
                     pullAndProcessSnapshot(uid)
                 }
-                delay(if (wsGot404) POLL_INTERVAL_WS_404_MS else POLL_INTERVAL_DISCONNECTED_MS)
+                delay(POLL_INTERVAL_DISCONNECTED_MS)
             }
         }
     }
@@ -389,14 +360,14 @@ class RoomMonitorService : Service() {
         }
     }
 
-    private fun scheduleReconnect(slowBackoff: Boolean = false) {
+    private fun scheduleReconnect() {
         reconnectJob?.cancel()
-        val delaySec = if (slowBackoff) 60L else minOf(60L, 2L shl reconnectAttempt.coerceAtMost(5))
-        if (!slowBackoff) reconnectAttempt++
+        val delaySec = minOf(60L, 2L shl reconnectAttempt.coerceAtMost(5))
+        reconnectAttempt++
         reconnectJob = serviceScope.launch {
             delay(delaySec * 1000L)
             if (!NotificationCenter.isAppForeground.value &&
-                activeWebSocket == null &&
+                activeRealtime == null &&
                 BackgroundSyncController.shouldRunBackground(this@RoomMonitorService)
             ) {
                 connectBackgroundMonitor()
@@ -405,8 +376,8 @@ class RoomMonitorService : Service() {
     }
 
     private fun disconnectAll() {
-        wsConnectJob?.cancel()
-        wsConnectJob = null
+        connectJob?.cancel()
+        connectJob = null
         reconnectJob?.cancel()
         reconnectJob = null
         invalidateSyncJob?.cancel()
@@ -414,8 +385,8 @@ class RoomMonitorService : Service() {
         updateCheckJob?.cancel()
         updateCheckJob = null
         stopPollingFallback()
-        activeWebSocket?.close(1000, "monitor_standby")
-        activeWebSocket = null
+        activeRealtime?.close()
+        activeRealtime = null
         reconnectAttempt = 0
     }
 
@@ -465,7 +436,7 @@ class RoomMonitorService : Service() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (!NotificationCenter.isAppForeground.value &&
-                    activeWebSocket == null &&
+                    activeRealtime == null &&
                     BackgroundSyncController.shouldRunBackground(this@RoomMonitorService)
                 ) {
                     reconnectAttempt = 0

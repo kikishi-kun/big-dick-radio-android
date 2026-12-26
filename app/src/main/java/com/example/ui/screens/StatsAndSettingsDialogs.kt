@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -19,13 +20,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.auth.AuthenticatedUser
-import com.example.auth.GoogleSignInButton
+import com.example.auth.SupabaseAuthManager
 import com.example.data.BackendConnectionState
-import com.example.data.CloudSqlApiClient
 import com.example.data.StudioCatalog
+import com.example.data.SupabaseConfig
 import com.example.ui.StudioUiState
 import com.example.update.AppChangelogParser
 import com.example.update.AppUpdateStatus
@@ -123,12 +124,13 @@ private fun StatMiniCard(label: String, value: String, modifier: Modifier = Modi
 fun SettingsDialog(
     state: StudioUiState,
     onReconnectBackend: () -> Unit,
-    onGoogleAuthSuccess: (AuthenticatedUser) -> Unit,
     onGoogleAuthError: (String) -> Unit,
     onSignOut: () -> Unit,
     onDismiss: () -> Unit,
     onOpenAppUpdates: () -> Unit = {},
+    onOpenWebApp: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
     val backend = state.backendStatus
     val statusColor = when (backend.state) {
         BackendConnectionState.CONNECTED -> EmeraldLive
@@ -254,7 +256,7 @@ fun SettingsDialog(
                     }
                 }
                 item {
-                    Text("Cloud SQL Backend & Google Sign-In", style = MaterialTheme.typography.labelLarge, color = StudioBlue)
+                    Text("Supabase Sync & Google Sign-In", style = MaterialTheme.typography.labelLarge, color = StudioBlue)
                 }
                 item {
                     Surface(
@@ -268,24 +270,28 @@ fun SettingsDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(backend.message, style = MaterialTheme.typography.bodySmall, color = statusColor)
-                            if (backend.specSummary != null) {
+                            Text(
+                                "Supabase host: ${SupabaseConfig.supabaseHost}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                            )
+                            if (backend.webUrl != null) {
                                 Text(
-                                    "Server API: ${backend.specSummary}",
+                                    "Radio Web URL: ${backend.webUrl}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = EmeraldLive,
+                                    color = TextPrimary,
                                 )
-                            }
-                            if (backend.maxPhotoBytes != null && backend.maxPhotoBytes > 0L) {
-                                val mb = backend.maxPhotoBytes / (1024L * 1024L)
+                                TextButton(
+                                    onClick = { onOpenWebApp(backend.webUrl) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_open_web_app_button"),
+                                ) {
+                                    Text("Open Web App", color = StudioBlue)
+                                }
+                            } else {
                                 Text(
-                                    "WS: ${backend.wsPath ?: "/ws"} · Max photo: ${mb} MB",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TextSecondary,
-                                )
-                            }
-                            if (!CloudSqlApiClient.isConfigured) {
-                                Text(
-                                    "Add BACKEND_API_URL in AI Studio Secrets (your web app's HTTPS origin) to enable live Cloud SQL & WebSocket sync.",
+                                    "Not set — configure Radio Web URL in Web Settings or party_state.web_url.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary,
                                 )
@@ -296,20 +302,20 @@ fun SettingsDialog(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TextSecondary,
                                 )
-                                val wsLabel = when {
-                                    backend.wsConnected -> "WebSocket (${backend.wsPath ?: "/ws"}): connected"
+                                val rtLabel = when {
+                                    backend.realtimeConnected -> "Supabase Realtime (room:shared): connected"
                                     backend.state == BackendConnectionState.CONNECTED ->
-                                        "WebSocket (${backend.wsPath ?: "/ws"}): unavailable — live REST sync active"
-                                    else -> "WebSocket (${backend.wsPath ?: "/ws"}): offline / reconnecting"
+                                        "Supabase Realtime: reconnecting — PostgREST sync active"
+                                    else -> "Supabase Realtime: offline / reconnecting"
                                 }
                                 Text(
-                                    wsLabel,
+                                    rtLabel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (backend.wsConnected) EmeraldLive else BeerAmber,
+                                    color = if (backend.realtimeConnected) EmeraldLive else BeerAmber,
                                 )
-                                if (!backend.wsConnected && !backend.wsNote.isNullOrBlank()) {
+                                if (!backend.realtimeConnected && !backend.realtimeNote.isNullOrBlank()) {
                                     Text(
-                                        backend.wsNote,
+                                        backend.realtimeNote,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextSecondary,
                                     )
@@ -329,11 +335,19 @@ fun SettingsDialog(
                                     }
                                 }
                             } else {
-                                GoogleSignInButton(
-                                    onAuthSuccess = onGoogleAuthSuccess,
-                                    onAuthError = onGoogleAuthError,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                Button(
+                                    onClick = {
+                                        SupabaseAuthManager.launchGoogleSignIn(context).onFailure { err ->
+                                            onGoogleAuthError(err.message ?: "Unable to launch Google sign-in.")
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("settings_google_signin_button"),
+                                ) {
+                                    Text("Sign in with Google")
+                                }
                             }
                         }
                     }

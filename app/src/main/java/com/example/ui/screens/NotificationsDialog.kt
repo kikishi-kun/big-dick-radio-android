@@ -244,7 +244,7 @@ fun NotificationsDialog(
                             val statusColor = when {
                                 !settings.masterEnabled || !settings.backgroundEnabled -> BeerAmber
                                 !hasOsPermission -> BeerAmber
-                                backgroundStatus.mode == BackgroundMonitorMode.CONNECTED_WS ||
+                                backgroundStatus.mode == BackgroundMonitorMode.CONNECTED_REALTIME ||
                                     backgroundStatus.mode == BackgroundMonitorMode.STANDBY_FOREGROUND ||
                                     backgroundStatus.mode == BackgroundMonitorMode.POLLING_REST -> EmeraldLive
                                 backgroundStatus.mode == BackgroundMonitorMode.WORKMANAGER_ONLY -> StudioBlue
@@ -293,12 +293,7 @@ fun NotificationsDialog(
                                         )
                                     }
                                     Text(
-                                        buildString {
-                                            append("Keeps a lightweight connection + 15m fallback checks so alerts arrive after you close the app or reboot.")
-                                            if (backgroundStatus.fcmTokenReady) {
-                                                append(" Firebase push ready.")
-                                            }
-                                        },
+                                        "Keeps a lightweight connection + 15m fallback checks so alerts arrive after you close the app or reboot.",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextSecondary,
                                     )

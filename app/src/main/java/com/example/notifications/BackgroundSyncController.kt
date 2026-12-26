@@ -14,12 +14,9 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
-import com.example.auth.isValidGoogleUser
-import com.example.data.CloudSqlApiClient
+import com.example.auth.SupabaseAuthManager
+import com.example.data.SupabaseConfig
 import com.example.update.AppUpdateScheduler
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
-import com.google.firebase.messaging.FirebaseMessaging
 import java.util.concurrent.TimeUnit
 
 object BackgroundSyncController {
@@ -28,15 +25,15 @@ object BackgroundSyncController {
 
     fun isSignedInAndApproved(context: Context): Boolean {
         NotificationCenter.ensureInitialized(context)
-        val user = runCatching { Firebase.auth.currentUser }.getOrNull() ?: return false
-        return user.isValidGoogleUser() && NotificationCenter.isUidApproved(context, user.uid)
+        val session = SupabaseAuthManager.currentSession(context) ?: return false
+        return NotificationCenter.isUidApproved(context, session.userId)
     }
 
     fun shouldRunBackground(context: Context): Boolean {
         NotificationCenter.ensureInitialized(context)
         val settings = NotificationCenter.settings.value
         return isSignedInAndApproved(context) &&
-            CloudSqlApiClient.isConfigured &&
+            SupabaseConfig.isConfigured &&
             settings.masterEnabled &&
             settings.backgroundEnabled &&
             RoomNotificationManager.hasNotificationPermission(context)
@@ -54,12 +51,11 @@ object BackgroundSyncController {
 
         AppUpdateScheduler.schedulePeriodic(appCtx)
 
-        if (!CloudSqlApiClient.isConfigured || !settings.masterEnabled || !settings.backgroundEnabled) {
+        if (!SupabaseConfig.isConfigured || !settings.masterEnabled || !settings.backgroundEnabled) {
             stopRoomSyncOnly(appCtx)
             return
         }
 
-        // Always keep WorkManager periodic fallback scheduled while enabled & signed in
         schedulePeriodicWorker(appCtx)
 
         if (!RoomNotificationManager.hasNotificationPermission(appCtx)) {
@@ -157,17 +153,6 @@ object BackgroundSyncController {
         val appCtx = context.applicationContext
         stopRoomSyncOnly(appCtx)
         AppUpdateScheduler.cancel(appCtx)
-    }
-
-    fun refreshFcmToken(context: Context) {
-        val appCtx = context.applicationContext
-        runCatching {
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-                if (!token.isNullOrBlank()) {
-                    NotificationCenter.saveAndRegisterFcmToken(appCtx, token)
-                }
-            }
-        }
     }
 
     fun openBatteryOptimizationSettings(context: Context) {

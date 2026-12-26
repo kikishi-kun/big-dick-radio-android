@@ -41,35 +41,26 @@ jobs:
 
       - name: Configure .env from GitHub Secrets
         env:
-          BACKEND_API_URL: ${{ secrets.BACKEND_API_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          WEB_APP_URL: ${{ secrets.WEB_APP_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           : > .env
-          if [ -n "$BACKEND_API_URL" ]; then
-            printf 'BACKEND_API_URL=%s\n' "$BACKEND_API_URL" >> .env
+          if [ -n "$SUPABASE_URL" ]; then
+            printf 'SUPABASE_URL=%s\n' "$SUPABASE_URL" >> .env
+          fi
+          if [ -n "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            printf 'SUPABASE_PUBLISHABLE_KEY=%s\n' "$SUPABASE_PUBLISHABLE_KEY" >> .env
+          fi
+          if [ -n "$WEB_APP_URL" ]; then
+            printf 'WEB_APP_URL=%s\n' "$WEB_APP_URL" >> .env
           fi
           if [ -n "$GEMINI_API_KEY" ]; then
             printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" >> .env
           fi
           if [ ! -s .env ] && [ -f .env.example ]; then
             cp .env.example .env
-          fi
-
-      - name: Configure google-services.json from GitHub Secrets
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
-        run: |
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
-            echo "WROTE_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "WROTE_GOOGLE_SERVICES=true" >> "$GITHUB_ENV"
-          elif [ -f app/google-services.json ]; then
-            echo "Using app/google-services.json from repository."
-          else
-            echo "::warning::app/google-services.json is missing and no GOOGLE_SERVICES_JSON secret is set. APK will compile, but Firebase/Google Sign-In requires google-services.json."
           fi
 
       - name: Build APK
@@ -226,7 +217,7 @@ jobs:
             elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
               tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 -d > "$GITHUB_WORKSPACE/debug.keystore"
             else
-              echo "::warning::debug.keystore.base64 not found — generating a new debug keystore. Google Sign-In SHA-1 may not match Firebase unless you add DEBUG_KEYSTORE_BASE64."
+              echo "::warning::debug.keystore.base64 not found — generating a new debug keystore."
               keytool -genkeypair -v \
                 -keystore "$GITHUB_WORKSPACE/debug.keystore" \
                 -storepass android \
@@ -246,9 +237,6 @@ jobs:
         if: always()
         run: |
           rm -f .env my-upload-key.jks debug.keystore
-          if [ "${WROTE_GOOGLE_SERVICES:-false}" = "true" ]; then
-            rm -f app/google-services.json
-          fi
 
       - name: Commit version bump and move latest release tag
         run: |

@@ -3,6 +3,7 @@ package com.example
 import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -88,7 +89,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -97,16 +97,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.audio.PlaybackStatus
 import com.example.auth.AuthGateState
 import com.example.auth.AuthenticatedUser
-import com.example.auth.attemptAutoSignIn
-import com.example.auth.isValidGoogleUser
-import com.example.auth.signOutGoogle
-import com.example.auth.toAuthenticatedUser
+import com.example.auth.OAuthCallbackEvent
+import com.example.auth.SupabaseAuthManager
 import com.example.data.BackendConnectionState
-import com.example.data.CloudSqlApiClient
 import com.example.data.RemoteMe
 import com.example.data.RoomUser
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
+import com.example.data.SupabaseClient
+import com.example.data.SupabaseConfig
 import com.example.notifications.BackgroundSyncController
 import com.example.notifications.NotificationCenter
 import com.example.notifications.RoomNotificationManager
@@ -145,9 +144,6 @@ import com.example.ui.theme.StudioBlue
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.XmasCrimson
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -173,6 +169,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SupabaseAuthManager.ensureInitialized(this)
+        handleAuthIntent(intent)
         handleUpdateIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -188,7 +186,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleAuthIntent(intent)
         handleUpdateIntent(intent)
+    }
+
+    private fun handleAuthIntent(intent: Intent?) {
+        if (SupabaseAuthManager.handleAuthCallbackUri(this, intent?.data)) {
+            intent?.data = null
+        }
     }
 
     private fun handleUpdateIntent(intent: Intent?) {
@@ -204,13 +209,13 @@ private fun AppEntry() {
     val context = LocalContext.current
     val application = context.applicationContext as Application
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     var authGate by remember { mutableStateOf<AuthGateState>(AuthGateState.Checking) }
     var verifyingUid by remember { mutableStateOf<String?>(null) }
 
-    val wipeAndSignOut: () -> Unit = remember(context, credentialManager, scope) {
+    val clearLocalSessionState: () -> Unit = remember(context, scope) {
         {
             verifyingUid = null
+            SupabaseConfig.clearSyncedWebUrl(context)
             NotificationCenter.resetSession(context, clearInbox = true)
             BackgroundSyncController.stopAll(context)
             AppUpdateScheduler.cancel(context)
@@ -222,8 +227,14 @@ private fun AppEntry() {
                     }
                 }
             }
+        }
+    }
+
+    val wipeAndSignOut: () -> Unit = remember(context, clearLocalSessionState) {
+        {
+            clearLocalSessionState()
             authGate = AuthGateState.SignedOut
-            signOutGoogle(credentialManager, scope) {}
+            SupabaseAuthManager.signOut(context) {}
         }
     }
 
@@ -236,19 +247,19 @@ private fun AppEntry() {
                 authGate = AuthGateState.Verifying(user)
                 scope.launch {
                     try {
-                        val firebaseUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-                        if (firebaseUser == null || firebaseUser.uid != user.uid || !firebaseUser.isValidGoogleUser()) {
+                        val session = SupabaseAuthManager.currentSession(context)
+                        if (session == null || session.userId != user.uid) {
                             wipeAndSignOut()
                             return@launch
                         }
-                        if (!CloudSqlApiClient.isConfigured) {
+                        if (!SupabaseClient.isConfigured) {
                             wipeAndSignOut()
                             return@launch
                         }
-                        val verification = CloudSqlApiClient.verifyAuthorizedUser(user.uid)
+                        val verification = SupabaseClient.verifyAuthorizedUser(context, user.uid)
                         val remoteMe = verification.getOrNull()
-                        if (remoteMe != null && CloudSqlApiClient.isAuthorizedMe(remoteMe, user.uid)) {
-                            NotificationCenter.setApprovedFirebaseUid(context, user.uid)
+                        if (remoteMe != null && SupabaseClient.isAuthorizedMe(remoteMe, user.uid)) {
+                            NotificationCenter.setApprovedUserId(context, user.uid)
                             NotificationCenter.saveRemoteUserId(context, remoteMe.userId)
                             authGate = AuthGateState.Authorized(user = user, remoteMe = remoteMe)
                         } else {
@@ -264,61 +275,49 @@ private fun AppEntry() {
         }
     }
 
-    DisposableEffect(Unit) {
-        val auth = Firebase.auth
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            val current = firebaseAuth.currentUser
-            when {
-                current == null -> {
-                    val currentGate = authGate
-                    if (currentGate is AuthGateState.Authorized || currentGate is AuthGateState.Verifying) {
+    LaunchedEffect(Unit) {
+        SupabaseAuthManager.oauthEvents.collect { event ->
+            when (event) {
+                is OAuthCallbackEvent.Success -> verifyAndAuthorize(event.user)
+                is OAuthCallbackEvent.Error -> wipeAndSignOut()
+                OAuthCallbackEvent.Cancelled -> {
+                    if (authGate !is AuthGateState.Authorized) {
                         verifyingUid = null
-                        NotificationCenter.resetSession(context, clearInbox = true)
-                        BackgroundSyncController.stopAll(context)
-                        AppUpdateScheduler.cancel(context)
-                        AppUpdateCoordinator.resetSession(context)
-                        scope.launch {
-                            withContext(NonCancellable + Dispatchers.IO) {
-                                runCatching {
-                                    StudioRepository(StudioDatabase.getInstance(context).studioDao()).clearAllLocalData()
-                                }
-                            }
-                        }
                         authGate = AuthGateState.SignedOut
-                    }
-                }
-                !current.isValidGoogleUser() -> wipeAndSignOut()
-                else -> {
-                    val gate = authGate
-                    if (gate is AuthGateState.Authorized && gate.user.uid != current.uid) {
-                        wipeAndSignOut()
                     }
                 }
             }
         }
-        auth.addAuthStateListener(listener)
-        onDispose { auth.removeAuthStateListener(listener) }
     }
 
     LaunchedEffect(Unit) {
-        val existing = runCatching { Firebase.auth.currentUser }.getOrNull()
-        when {
-            existing != null && existing.isValidGoogleUser() -> {
-                verifyAndAuthorize(existing.toAuthenticatedUser())
-            }
-            existing != null -> wipeAndSignOut()
-            else -> {
-                attemptAutoSignIn(
-                    context = context,
-                    credentialManager = credentialManager,
-                    onAuthSuccess = verifyAndAuthorize,
-                    onUnauthenticated = {
-                        verifyingUid = null
+        SupabaseAuthManager.ensureInitialized(context)
+        SupabaseAuthManager.sessionFlow.collect { session ->
+            val currentGate = authGate
+            when {
+                session == null -> {
+                    if (currentGate is AuthGateState.Authorized || currentGate is AuthGateState.Verifying) {
+                        clearLocalSessionState()
                         authGate = AuthGateState.SignedOut
-                    },
-                    scope = scope,
-                )
+                    }
+                }
+                currentGate is AuthGateState.SignedOut || currentGate is AuthGateState.Checking -> {
+                    verifyAndAuthorize(session.toAuthenticatedUser())
+                }
+                currentGate is AuthGateState.Authorized && currentGate.user.uid != session.userId -> {
+                    wipeAndSignOut()
+                }
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val existing = SupabaseAuthManager.currentSession(context)
+        if (existing != null) {
+            verifyAndAuthorize(existing.toAuthenticatedUser())
+        } else {
+            verifyingUid = null
+            authGate = AuthGateState.SignedOut
         }
     }
 
@@ -347,14 +346,12 @@ private fun AppEntry() {
         -> {
             IncognitoSignInScreen(
                 isBusy = true,
-                onAuthSuccess = verifyAndAuthorize,
                 onAuthError = wipeAndSignOut,
             )
         }
         AuthGateState.SignedOut -> {
             IncognitoSignInScreen(
                 isBusy = false,
-                onAuthSuccess = verifyAndAuthorize,
                 onAuthError = wipeAndSignOut,
             )
         }
@@ -745,7 +742,6 @@ private fun AuthenticatedStudioApp(
             SettingsDialog(
                 state = state,
                 onReconnectBackend = viewModel::refreshNow,
-                onGoogleAuthSuccess = viewModel::onGoogleAuthSuccess,
                 onGoogleAuthError = viewModel::onGoogleAuthError,
                 onSignOut = {
                     showSettings = false
@@ -757,6 +753,16 @@ private fun AuthenticatedStudioApp(
                     showUpdateDialog = true
                     if (!state.appUpdate.hasUpdate && state.appUpdate.status != AppUpdateStatus.CHECKING) {
                         viewModel.checkForAppUpdates(manual = true)
+                    }
+                },
+                onOpenWebApp = { rawUrl ->
+                    val safeUrl = SupabaseConfig.normalizeWebUrl(rawUrl)
+                    if (safeUrl != null) {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+                        }.onFailure {
+                            viewModel.onGoogleAuthError("Couldn't open $safeUrl in a browser.")
+                        }
                     }
                 },
             )

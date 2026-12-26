@@ -18,10 +18,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,10 +29,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.auth.AuthenticatedUser
-import com.example.auth.onGoogleSignInClicked
+import com.example.auth.SupabaseAuthManager
 
 /**
  * Intentionally incognito sign-in screen. Renders nothing except a single centered login button
@@ -41,15 +43,25 @@ import com.example.auth.onGoogleSignInClicked
 @Composable
 fun IncognitoSignInScreen(
     isBusy: Boolean,
-    onAuthSuccess: (AuthenticatedUser) -> Unit,
     onAuthError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isLaunching by remember { mutableStateOf(false) }
-    val showLoading = isBusy || isLaunching
+    val isExchanging by SupabaseAuthManager.isExchangingCode.collectAsStateWithLifecycle()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isLaunching = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val showLoading = isBusy || isLaunching || isExchanging
 
     Box(
         modifier = modifier
@@ -62,20 +74,11 @@ fun IncognitoSignInScreen(
         OutlinedButton(
             onClick = {
                 isLaunching = true
-                onGoogleSignInClicked(
-                    context = context,
-                    credentialManager = credentialManager,
-                    onAuthSuccess = { user ->
-                        isLaunching = false
-                        onAuthSuccess(user)
-                    },
-                    onAuthError = {
-                        isLaunching = false
-                        onAuthError()
-                    },
-                    scope = scope,
-                    onAuthCancelled = { isLaunching = false },
-                )
+                val launched = SupabaseAuthManager.launchGoogleSignIn(context)
+                if (launched.isFailure) {
+                    isLaunching = false
+                    onAuthError()
+                }
             },
             enabled = !showLoading,
             shape = RoundedCornerShape(12.dp),

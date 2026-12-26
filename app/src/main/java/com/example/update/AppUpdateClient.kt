@@ -1,9 +1,9 @@
 package com.example.update
 
 import android.content.Context
-import com.example.auth.getFreshFirebaseIdToken
-import com.example.data.CloudSqlApiClient
+import com.example.auth.SupabaseAuthManager
 import com.example.data.HttpAuthException
+import com.example.data.SupabaseConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -43,14 +43,15 @@ object AppUpdateClient {
             .build()
     }
 
-    fun resolveUpdateBaseUrl(backendBaseUrl: String = CloudSqlApiClient.baseUrl): String {
-        val trimmed = backendBaseUrl.trim().trimEnd('/')
-        return if (CloudSqlApiClient.isSafeBaseUrl(trimmed)) trimmed else DEFAULT_UPDATE_BASE_URL
-    }
+    fun resolveUpdateBaseUrl(rawUrl: String?): String =
+        SupabaseConfig.normalizeWebUrl(rawUrl) ?: DEFAULT_UPDATE_BASE_URL
+
+    fun resolveUpdateBaseUrl(context: Context): String =
+        resolveUpdateBaseUrl(SupabaseConfig.getSyncedWebUrl(context))
 
     internal fun resolveSafeDownloadUrl(baseUrl: String, rawDownloadUrl: String?): String? {
         val normalizedBase = baseUrl.trim().trimEnd('/')
-        if (!CloudSqlApiClient.isSafeBaseUrl(normalizedBase)) return null
+        if (!SupabaseConfig.isSafeBaseUrl(normalizedBase)) return null
         val baseUri = runCatching { URI(normalizedBase) }.getOrNull() ?: return null
         val baseHost = baseUri.host?.lowercase(Locale.US) ?: return null
         val baseScheme = baseUri.scheme?.lowercase(Locale.US) ?: return null
@@ -100,11 +101,15 @@ object AppUpdateClient {
 
     fun parseManifest(json: JSONObject): ApkUpdateManifest = ApkUpdateManifest.fromJson(json)
 
-    suspend fun fetchManifest(baseUrl: String = resolveUpdateBaseUrl()): Result<ApkUpdateManifest> =
+    suspend fun fetchManifest(
+        context: Context,
+        baseUrl: String = resolveUpdateBaseUrl(context),
+    ): Result<ApkUpdateManifest> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val url = "$baseUrl$APK_INFO_PATH"
                 val raw = executeAuthenticatedGet(
+                    context = context,
                     client = infoHttp,
                     url = url,
                     acceptHeader = "application/json",
@@ -125,7 +130,7 @@ object AppUpdateClient {
     suspend fun downloadApk(
         context: Context,
         manifest: ApkUpdateManifest,
-        baseUrl: String = resolveUpdateBaseUrl(),
+        baseUrl: String = resolveUpdateBaseUrl(context),
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         val safeUrl = resolveSafeDownloadUrl(baseUrl, manifest.downloadUrl)
@@ -138,6 +143,7 @@ object AppUpdateClient {
         try {
             if (tempFile.exists()) tempFile.delete()
             val downloaded = executeAuthenticatedGet(
+                context = context,
                 client = downloadHttp,
                 url = safeUrl,
                 acceptHeader = "application/vnd.android.package-archive, application/octet-stream, */*",
@@ -200,6 +206,7 @@ object AppUpdateClient {
     }
 
     private suspend fun <T> executeAuthenticatedGet(
+        context: Context,
         client: OkHttpClient,
         url: String,
         acceptHeader: String,
@@ -215,12 +222,12 @@ object AppUpdateClient {
                 .build()
         )
 
-        val token = getFreshFirebaseIdToken(forceRefresh = false)
+        val token = SupabaseAuthManager.getFreshAccessToken(context, forceRefresh = false)
             ?: throw HttpAuthException(401, "Please sign in with Google first.")
 
         buildCall(token).execute().use { res ->
             if (res.code == 401) {
-                val refreshed = getFreshFirebaseIdToken(forceRefresh = true)
+                val refreshed = SupabaseAuthManager.getFreshAccessToken(context, forceRefresh = true)
                     ?: throw HttpAuthException(401, "Session expired — please sign in again.")
                 buildCall(refreshed).execute().use { retryRes ->
                     if (retryRes.code == 401 || retryRes.code == 403) {

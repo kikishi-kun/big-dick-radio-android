@@ -73,7 +73,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.CloudSqlApiClient
+import com.example.data.SupabaseClient
 import com.example.data.DetectedMediaLink
 import com.example.data.OmnibarSearchEngine
 import com.example.data.OmnibarTabTarget
@@ -162,7 +162,7 @@ fun RemoteThumbnailImage(
     LaunchedEffect(url) {
         if (bitmap != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
-            val bytes = CloudSqlApiClient.fetchThumbnailBytes(url) ?: return@withContext null
+            val bytes = SupabaseClient.fetchThumbnailBytes(url) ?: return@withContext null
             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
         }
         if (loaded != null) {

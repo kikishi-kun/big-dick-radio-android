@@ -1,16 +1,20 @@
 package com.example
 
+import android.net.Uri
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import com.example.data.CloudSqlApiClient
+import com.example.auth.SupabaseAuthManager
 import com.example.data.RemoteMe
+import com.example.data.SupabaseClient
+import com.example.data.SupabaseConfig
 import com.example.ui.screens.IncognitoSignInScreen
 import com.example.ui.theme.BbcRadio2Theme
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -28,75 +32,106 @@ class AuthSecurityTest {
 
     @Test
     fun parseMe_defaultsApprovedToFalseWhenMissingOrNonBoolean() {
-        val missing = CloudSqlApiClient.parseMe(JSONObject().put("userId", "u1"))
+        val missing = SupabaseClient.parseMe(JSONObject().put("userId", "u1"))
         assertFalse(missing!!.approved)
 
-        val stringTrue = CloudSqlApiClient.parseMe(JSONObject().put("userId", "u1").put("approved", "true"))
+        val stringTrue = SupabaseClient.parseMe(JSONObject().put("userId", "u1").put("approved", "true"))
         assertFalse(stringTrue!!.approved)
 
-        val intOne = CloudSqlApiClient.parseMe(JSONObject().put("userId", "u1").put("approved", 1))
+        val intOne = SupabaseClient.parseMe(JSONObject().put("userId", "u1").put("approved", 1))
         assertFalse(intOne!!.approved)
 
-        val explicitFalse = CloudSqlApiClient.parseMe(JSONObject().put("userId", "u1").put("approved", false))
+        val explicitFalse = SupabaseClient.parseMe(JSONObject().put("userId", "u1").put("approved", false))
         assertFalse(explicitFalse!!.approved)
 
-        val explicitTrue = CloudSqlApiClient.parseMe(JSONObject().put("userId", "u1").put("approved", true))
+        val explicitTrue = SupabaseClient.parseMe(JSONObject().put("userId", "u1").put("approved", true))
         assertTrue(explicitTrue!!.approved)
     }
 
     @Test
     fun isAuthorizedMe_rejectsNullUnapprovedOrMismatchedUid() {
-        assertFalse(CloudSqlApiClient.isAuthorizedMe(null, "fb-1"))
-        assertFalse(CloudSqlApiClient.isAuthorizedMe(RemoteMe("u1", "fb-1", "a@b.com", false), "fb-1"))
-        assertFalse(CloudSqlApiClient.isAuthorizedMe(RemoteMe("u1", "fb-other", "a@b.com", true), "fb-1"))
-        assertFalse(CloudSqlApiClient.isAuthorizedMe(RemoteMe("u1", "fb-1", "a@b.com", true), ""))
-        assertTrue(CloudSqlApiClient.isAuthorizedMe(RemoteMe("u1", "fb-1", "a@b.com", true), "fb-1"))
-        assertTrue(CloudSqlApiClient.isAuthorizedMe(RemoteMe("u1", null, "a@b.com", true), "fb-1"))
+        assertFalse(SupabaseClient.isAuthorizedMe(null, "u1"))
+        assertFalse(SupabaseClient.isAuthorizedMe(RemoteMe("u1", "a@b.com", false), "u1"))
+        assertFalse(SupabaseClient.isAuthorizedMe(RemoteMe("u-other", "a@b.com", true), "u1"))
+        assertFalse(SupabaseClient.isAuthorizedMe(RemoteMe("u1", "a@b.com", true), ""))
+        assertTrue(SupabaseClient.isAuthorizedMe(RemoteMe("u1", "a@b.com", true), "u1"))
     }
 
     @Test
     fun isSafeBaseUrl_enforcesHttpsForRemoteHosts() {
-        assertFalse(CloudSqlApiClient.isSafeBaseUrl(""))
-        assertFalse(CloudSqlApiClient.isSafeBaseUrl("YOUR_BACKEND_API_URL"))
-        assertFalse(CloudSqlApiClient.isSafeBaseUrl("http://example.com"))
-        assertTrue(CloudSqlApiClient.isSafeBaseUrl("https://example.com"))
-        assertTrue(CloudSqlApiClient.isSafeBaseUrl("http://10.0.2.2:8080"))
-        assertTrue(CloudSqlApiClient.isSafeBaseUrl("http://localhost:8080"))
-        assertTrue(CloudSqlApiClient.isSafeBaseUrl("http://127.0.0.1:8080"))
+        assertFalse(SupabaseConfig.isSafeBaseUrl(""))
+        assertFalse(SupabaseConfig.isSafeBaseUrl("YOUR_BACKEND_API_URL"))
+        assertFalse(SupabaseConfig.isSafeBaseUrl("https://placeholder.supabase.co"))
+        assertFalse(SupabaseConfig.isSafeBaseUrl("http://example.com"))
+        assertFalse(SupabaseConfig.isSafeBaseUrl("https://user:pass@example.com"))
+        assertTrue(SupabaseConfig.isSafeBaseUrl("https://kcnmrfoaaczmjvrfbiul.supabase.co"))
+        assertTrue(SupabaseConfig.isSafeBaseUrl("http://10.0.2.2:8080"))
+        assertTrue(SupabaseConfig.isSafeBaseUrl("http://localhost:8080"))
+        assertTrue(SupabaseConfig.isSafeBaseUrl("http://127.0.0.1:8080"))
     }
 
     @Test
-    fun resolveSafeWsUrl_blocksCrossHostAndCleartextRemoteWs() {
-        assertEquals(
-            "wss://api.example.com/ws",
-            CloudSqlApiClient.resolveSafeWsUrl("https://api.example.com", "/ws"),
-        )
-        assertEquals(
-            "wss://api.example.com/realtime",
-            CloudSqlApiClient.resolveSafeWsUrl("https://api.example.com", "wss://api.example.com/realtime"),
-        )
-        assertNull(
-            CloudSqlApiClient.resolveSafeWsUrl("https://api.example.com", "wss://evil.example.com/ws"),
-        )
-        assertNull(
-            CloudSqlApiClient.resolveSafeWsUrl("https://api.example.com", "ws://api.example.com/ws"),
-        )
-        assertNull(
-            CloudSqlApiClient.resolveSafeWsUrl("https://api.example.com", "//evil.example.com/ws"),
-        )
-        assertEquals(
-            "ws://10.0.2.2:8080/ws",
-            CloudSqlApiClient.resolveSafeWsUrl("http://10.0.2.2:8080", "/ws"),
-        )
+    fun pkceChallenge_matchesRfc7636AppendixBVector() {
+        val verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        val expectedChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        assertEquals(expectedChallenge, SupabaseAuthManager.computeCodeChallengeS256(verifier))
+
+        val generated = SupabaseAuthManager.generateCodeVerifier()
+        assertTrue(generated.length >= 43)
+        assertFalse(generated.contains("="))
     }
 
     @Test
-    fun resolveSafeRelativePath_rejectsExternalOrTraversalPaths() {
-        assertEquals("/api/spec", CloudSqlApiClient.resolveSafeRelativePath("/api/spec", "/api/spec"))
-        assertEquals("/api/v2/spec", CloudSqlApiClient.resolveSafeRelativePath("api/v2/spec", "/api/spec"))
-        assertEquals("/api/spec", CloudSqlApiClient.resolveSafeRelativePath("//evil.example.com/spec", "/api/spec"))
-        assertEquals("/api/spec", CloudSqlApiClient.resolveSafeRelativePath("https://evil.example.com/spec", "/api/spec"))
-        assertEquals("/api/spec", CloudSqlApiClient.resolveSafeRelativePath("/api/../admin", "/api/spec"))
+    fun buildGoogleAuthorizeUrl_includesPkceAndRedirect() {
+        val url = SupabaseAuthManager.buildGoogleAuthorizeUrl(
+            supabaseUrl = "https://kcnmrfoaaczmjvrfbiul.supabase.co/",
+            codeChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        )
+        val parsed = Uri.parse(url)
+        assertEquals("https", parsed.scheme)
+        assertEquals("kcnmrfoaaczmjvrfbiul.supabase.co", parsed.host)
+        assertEquals("/auth/v1/authorize", parsed.path)
+        assertEquals("google", parsed.getQueryParameter("provider"))
+        assertEquals(SupabaseConfig.OAUTH_REDIRECT_URI, parsed.getQueryParameter("redirect_to"))
+        assertEquals("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", parsed.getQueryParameter("code_challenge"))
+        assertEquals("S256", parsed.getQueryParameter("code_challenge_method"))
+        assertEquals("select_account", parsed.getQueryParameter("prompt"))
+    }
+
+    @Test
+    fun parseOAuthCallbackUri_parsesQueryAndFragmentAndRejectsInvalidSchemes() {
+        val queryOk = SupabaseAuthManager.parseOAuthCallbackUri(
+            Uri.parse("bigdickradio://auth/callback?code=abc-123")
+        )
+        assertEquals("abc-123", queryOk?.code)
+        assertNull(queryOk?.error)
+
+        val fragmentOk = SupabaseAuthManager.parseOAuthCallbackUri(
+            Uri.parse("bigdickradio://auth/callback#code=frag-456")
+        )
+        assertEquals("frag-456", fragmentOk?.code)
+        assertNull(fragmentOk?.error)
+
+        val queryErr = SupabaseAuthManager.parseOAuthCallbackUri(
+            Uri.parse("bigdickradio://auth/callback?error=access_denied&error_description=User+denied")
+        )
+        assertNull(queryErr?.code)
+        assertEquals("User denied", queryErr?.error)
+
+        val fragmentErr = SupabaseAuthManager.parseOAuthCallbackUri(
+            Uri.parse("bigdickradio://auth/callback#error=server_error")
+        )
+        assertNull(fragmentErr?.code)
+        assertEquals("server_error", fragmentErr?.error)
+
+        val missingCode = SupabaseAuthManager.parseOAuthCallbackUri(
+            Uri.parse("bigdickradio://auth/callback")
+        )
+        assertNotNull(missingCode?.error)
+
+        assertNull(SupabaseAuthManager.parseOAuthCallbackUri(Uri.parse("https://auth/callback?code=abc")))
+        assertNull(SupabaseAuthManager.parseOAuthCallbackUri(Uri.parse("bigdickradio://evil/callback?code=abc")))
+        assertNull(SupabaseAuthManager.parseOAuthCallbackUri(Uri.parse("bigdickradio://auth/other?code=abc")))
     }
 
     @Test
@@ -105,7 +140,6 @@ class AuthSecurityTest {
             BbcRadio2Theme {
                 IncognitoSignInScreen(
                     isBusy = false,
-                    onAuthSuccess = {},
                     onAuthError = {},
                 )
             }
@@ -114,6 +148,7 @@ class AuthSecurityTest {
         composeRule.onNodeWithTag("google_signin_button").assertIsDisplayed()
         composeRule.onNodeWithText("Big Dick Radio", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("BACKEND_API_URL", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("SUPABASE_URL", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("room profile", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("Home").assertDoesNotExist()
         composeRule.onNodeWithText("Radio").assertDoesNotExist()

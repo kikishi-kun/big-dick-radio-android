@@ -2,9 +2,9 @@ package com.example
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.CloudSqlApiClient
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
+import com.example.data.SupabaseClient
 import com.example.ui.StudioUiState
 import com.example.ui.VideoPlaybackSync
 import com.example.ui.components.VideoSourceParser
@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,7 +57,7 @@ class VideoSyncTest {
                 ),
             )
 
-        val parsed = CloudSqlApiClient.parseSnapshot(snapshotJson)
+        val parsed = SupabaseClient.parseSnapshot(snapshotJson)
         assertEquals("q-now", parsed.nowPlayingId)
         assertNotNull(parsed.playbackSync)
         assertEquals("q-now", parsed.playbackSync?.remoteQueueId)
@@ -82,10 +83,37 @@ class VideoSyncTest {
                 ),
             )
 
-        val parsed = CloudSqlApiClient.parseSnapshot(snapshotJson)
+        val parsed = SupabaseClient.parseSnapshot(snapshotJson)
         assertEquals("q-1", parsed.nowPlayingId)
         assertEquals(42L, parsed.playbackSync?.explicitPositionSec)
         assertTrue(parsed.playbackSync?.isPaused == true)
+    }
+
+    @Test
+    fun parseSnapshot_normalizesPartyStateWebUrlAndRejectsUnsafeUrls() {
+        val valid = SupabaseClient.parseSnapshot(
+            JSONObject()
+                .put("me", JSONObject().put("userId", "u1").put("approved", true))
+                .put(
+                    "party_state",
+                    JSONObject()
+                        .put("party_mode", false)
+                        .put("web_url", "https://radio.example.com///"),
+                )
+        )
+        assertEquals("https://radio.example.com", valid.party?.webUrl)
+
+        val unsafe = SupabaseClient.parseSnapshot(
+            JSONObject()
+                .put("me", JSONObject().put("userId", "u1").put("approved", true))
+                .put(
+                    "party_state",
+                    JSONObject()
+                        .put("party_mode", false)
+                        .put("web_url", "http://evil.example"),
+                )
+        )
+        assertNull(unsafe.party?.webUrl)
     }
 
     @Test
@@ -126,7 +154,7 @@ class VideoSyncTest {
                     ),
                 )
 
-            val maps = repo.applyRemoteSnapshot(CloudSqlApiClient.parseSnapshot(snapshotJson), "u1")
+            val maps = repo.applyRemoteSnapshot(SupabaseClient.parseSnapshot(snapshotJson), "u1")
             val queue = repo.queueItems.first()
             val room = repo.roomState.first()
 
@@ -161,7 +189,7 @@ class VideoSyncTest {
                 .put("now_playing", playingObj)
                 .put("queue", JSONArray().put(playingObj))
 
-            repo.applyRemoteSnapshot(CloudSqlApiClient.parseSnapshot(snapshotJson), "u1")
+            repo.applyRemoteSnapshot(SupabaseClient.parseSnapshot(snapshotJson), "u1")
             val queue = repo.queueItems.first()
             assertEquals(1, queue.size)
         } finally {

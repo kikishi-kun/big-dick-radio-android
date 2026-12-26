@@ -332,7 +332,7 @@ object AppUpdateCoordinator {
             _state.update { it.copy(status = AppUpdateStatus.CHECKING, errorMessage = null) }
         }
 
-        val result = AppUpdateClient.fetchManifest()
+        val result = AppUpdateClient.fetchManifest(appCtx)
         return result.fold(
             onSuccess = { manifest ->
                 val checkedAt = System.currentTimeMillis()

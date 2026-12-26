@@ -1,7 +1,7 @@
 package com.example.update
 
 import com.example.BuildConfig
-import com.example.data.CloudSqlApiClient
+import com.example.data.SupabaseClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -209,7 +209,7 @@ data class ApkUpdateManifest(
                 null
             }
             val updatedAt = obj.optNullableString("updatedAt")
-            val updatedAtMs = CloudSqlApiClient.parseIsoToMillis(updatedAt)
+            val updatedAtMs = SupabaseClient.parseIsoToMillis(updatedAt)
             val message = obj.optNullableString("message")
             val (rawNotes, parsedChanges) = AppChangelogParser.parseManifestChanges(obj)
             val parsedEntries = AppChangelogParser.parseManifestChangelogEntries(obj)

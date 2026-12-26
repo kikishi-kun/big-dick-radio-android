@@ -14,12 +14,11 @@ import com.example.audio.SoundboardKind
 import com.example.audio.SoundboardPlaybackState
 import com.example.audio.SoundboardPlayer
 import com.example.auth.AuthenticatedUser
-import com.example.auth.getFreshFirebaseIdToken
+import com.example.auth.SupabaseAuthManager
 import com.example.data.ActivitySessionEntity
 import com.example.data.BackendConnectionState
 import com.example.data.BackendStatus
 import com.example.data.ChatMessageEntity
-import com.example.data.CloudSqlApiClient
 import com.example.data.CustomStationEntity
 import com.example.data.HttpAuthException
 import com.example.data.OmnibarSearchEngine
@@ -37,6 +36,11 @@ import com.example.data.RumbleMatchEntity
 import com.example.data.StudioCatalog
 import com.example.data.StudioDatabase
 import com.example.data.StudioRepository
+import com.example.data.SupabaseClient
+import com.example.data.SupabaseConfig
+import com.example.data.SupabaseRealtimeClient
+import com.example.data.SupabaseRealtimeEvent
+import com.example.data.SupabaseRealtimeSession
 import com.example.data.YouTubeSearchVideo
 import com.example.notifications.BackgroundSyncController
 import com.example.notifications.BackgroundSyncStatus
@@ -62,7 +66,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import okhttp3.WebSocket
 import org.json.JSONObject
 import kotlin.random.Random
 
@@ -264,13 +267,12 @@ class StudioViewModel(
     private val _toast = MutableStateFlow<String?>(null)
     private val _authUser = MutableStateFlow<AuthenticatedUser?>(authorizedUser)
     private val _activeUserIdVerified = MutableStateFlow<String?>(null)
-    private var activeWebSocket: WebSocket? = null
+    private var activeRealtime: SupabaseRealtimeSession? = null
     private var reconnectJob: Job? = null
     private var restPollJob: Job? = null
     private var invalidateSyncJob: Job? = null
     private var reconnectAttempt = 0
     private var lastRestSyncOk = false
-    private var wsGot404 = false
     private var remoteUserId: String? = initialRemoteMe.userId
     private var lastRemotePlaybackKey: String? = null
     private var userPausedPlaybackKey: String? = null
@@ -284,6 +286,7 @@ class StudioViewModel(
             "Connecting as ${authorizedUser.displayName}…",
             userEmail = authorizedUser.email,
             userName = authorizedUser.displayName,
+            webUrl = SupabaseConfig.getSyncedWebUrl(application),
         )
     )
     private val _showAuthPrompt = MutableStateFlow(false)
@@ -399,25 +402,24 @@ class StudioViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudioUiState())
 
     init {
-        if (!CloudSqlApiClient.isConfigured || !CloudSqlApiClient.isAuthorizedMe(initialRemoteMe, authorizedUser.uid)) {
+        val appCtx = getApplication<Application>()
+        if (!SupabaseConfig.isConfigured || !SupabaseClient.isAuthorizedMe(initialRemoteMe, authorizedUser.uid)) {
             revokeSessionAndNotify()
         } else {
-            NotificationCenter.ensureInitialized(application)
-            NotificationCenter.setApprovedFirebaseUid(application, authorizedUser.uid)
-            NotificationCenter.saveRemoteUserId(application, initialRemoteMe.userId)
-            AppUpdateCoordinator.ensureInitialized(application)
-            AppUpdateScheduler.schedulePeriodic(application)
-            BackgroundSyncController.sync(application, allowStartService = true)
-            NotificationCenter.registerSavedFcmTokenIfNeeded(application)
-            BackgroundSyncController.refreshFcmToken(application)
+            NotificationCenter.ensureInitialized(appCtx)
+            NotificationCenter.setApprovedUserId(appCtx, authorizedUser.uid)
+            NotificationCenter.saveRemoteUserId(appCtx, initialRemoteMe.userId)
+            AppUpdateCoordinator.ensureInitialized(appCtx)
+            AppUpdateScheduler.schedulePeriodic(appCtx)
+            BackgroundSyncController.sync(appCtx, allowStartService = true)
             viewModelScope.launch {
-                AppUpdateCoordinator.checkForUpdates(application, force = false, allowNotification = true)
+                AppUpdateCoordinator.checkForUpdates(appCtx, force = false, allowNotification = true)
             }
             viewModelScope.launch {
-                discoverBackendSpec()
+                SupabaseClient.closeStaleActivity(appCtx)
                 val synced = syncSnapshotFromBackend(showToast = false)
                 if (synced && !sessionRevoked) {
-                    connectWebSocket()
+                    connectRealtime()
                 }
             }
         }
@@ -448,17 +450,30 @@ class StudioViewModel(
                 if (_isVideoPlaying.value && tickCount % 5 == 0 && hasAuthorizedSession()) {
                     repository.updateRoomState { it.copy(watchTimeSeconds = it.watchTimeSeconds + 5) }
                 }
-                // Periodic safety-net snapshot sync every 15s even while WS is open
-                if (tickCount % 15 == 0 && hasAuthorizedSession() && activeWebSocket != null) {
+                // Periodic safety-net snapshot sync every 30s even while Realtime is open
+                if (tickCount % 30 == 0 && hasAuthorizedSession() && activeRealtime != null) {
                     viewModelScope.launch {
                         syncSnapshotFromBackend(showToast = false)
                     }
                 }
-                // Presence heartbeat every 30s while signed in & configured
+                // Presence heartbeat + watch-time touch + proactive Realtime JWT refresh every 30s
                 if (tickCount % 30 == 0 && hasAuthorizedSession()) {
                     viewModelScope.launch {
-                        CloudSqlApiClient.sendHeartbeat().onFailure { err ->
+                        val ctx = getApplication<Application>()
+                        SupabaseClient.sendHeartbeat(ctx).onFailure { err ->
                             if (err is HttpAuthException) revokeSessionAndNotify()
+                        }
+                        if (_isVideoPlaying.value && !isRadioOn() && hasAuthorizedSession()) {
+                            SupabaseClient.touchPlayback(ctx).onFailure { err ->
+                                if (err is HttpAuthException) revokeSessionAndNotify()
+                            }
+                        }
+                        val session = SupabaseAuthManager.currentSession(ctx)
+                        if (session != null && session.isExpiringSoon(skewSec = 120L)) {
+                            val fresh = SupabaseAuthManager.getFreshAccessToken(ctx, forceRefresh = true)
+                            if (fresh != null) {
+                                activeRealtime?.pushAccessToken(fresh)
+                            }
                         }
                     }
                 }
@@ -484,8 +499,8 @@ class StudioViewModel(
         }
         viewModelScope.launch {
             syncSnapshotFromBackend(showToast = false)
-            if (activeWebSocket == null && !sessionRevoked) {
-                connectWebSocket()
+            if (activeRealtime == null && !sessionRevoked) {
+                connectRealtime()
             }
         }
     }
@@ -526,7 +541,7 @@ class StudioViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        disconnectWebSocket()
+        disconnectRealtime()
         radioPlayer.release()
         soundboardPlayer.release()
     }
@@ -605,34 +620,21 @@ class StudioViewModel(
     fun refreshNow() {
         when {
             _authUser.value == null -> _showAuthPrompt.value = true
-            !CloudSqlApiClient.isConfigured -> {
+            !SupabaseConfig.isConfigured -> {
                 _backendStatus.value = BackendStatus(
                     BackendConnectionState.NOT_CONFIGURED,
-                    "Set BACKEND_API_URL in AI Studio Secrets",
+                    "Supabase is not configured",
                     userEmail = _authUser.value?.email,
                     userName = _authUser.value?.displayName,
+                    webUrl = SupabaseConfig.getSyncedWebUrl(getApplication()),
                 )
-                _toast.value = "Add BACKEND_API_URL in AI Studio Secrets"
+                _toast.value = "Supabase is not configured"
             }
             else -> {
                 viewModelScope.launch {
-                    discoverBackendSpec()
                     syncSnapshotFromBackend(showToast = true)
-                    if (activeWebSocket == null) connectWebSocket()
+                    if (activeRealtime == null) connectRealtime()
                 }
-            }
-        }
-    }
-
-    private suspend fun discoverBackendSpec() {
-        CloudSqlApiClient.fetchApiSpec().onSuccess { spec ->
-            _backendStatus.update {
-                it.copy(
-                    specSummary = spec.toSummary(),
-                    serverVersion = spec.version,
-                    maxPhotoBytes = spec.maxPhotoBytes,
-                    wsPath = spec.wsPath,
-                )
             }
         }
     }
@@ -646,7 +648,7 @@ class StudioViewModel(
         val verifiedId = _activeUserIdVerified.value
         val user = verifiedId?.let { id -> RoomUser.entries.find { it.id == id } }
         if (user == null) {
-            _toast.value = if (CloudSqlApiClient.isConfigured) {
+            _toast.value = if (SupabaseConfig.isConfigured) {
                 "Syncing your profile — please wait a moment."
             } else {
                 "Your profile could not be matched to a room member."
@@ -666,19 +668,19 @@ class StudioViewModel(
     }
 
     private fun hasAuthorizedSession(): Boolean =
-        !sessionRevoked && _authUser.value != null && CloudSqlApiClient.isConfigured
+        !sessionRevoked && _authUser.value != null && SupabaseConfig.isConfigured
 
     private fun revokeSessionAndNotify() {
         if (sessionRevoked) return
         sessionRevoked = true
-        disconnectWebSocket()
+        disconnectRealtime()
         radioPlayer.stop()
         lastRestSyncOk = false
-        wsGot404 = false
         remoteUserId = null
         _activeUserIdVerified.value = null
         _authUser.value = null
         _showAuthPrompt.value = false
+        SupabaseConfig.clearSyncedWebUrl(getApplication())
         NotificationCenter.resetSession(getApplication(), clearInbox = true)
         BackgroundSyncController.stopAll(getApplication())
         AppUpdateScheduler.cancel(getApplication())
@@ -695,19 +697,6 @@ class StudioViewModel(
         kotlinx.coroutines.withContext(NonCancellable) { block() }
     }
 
-    fun onGoogleAuthSuccess(user: AuthenticatedUser) {
-        if (user.uid != authorizedUser.uid) {
-            revokeSessionAndNotify()
-            return
-        }
-        if (activeWebSocket == null && hasAuthorizedSession()) {
-            viewModelScope.launch {
-                syncSnapshotFromBackend(showToast = false)
-                if (!sessionRevoked) connectWebSocket()
-            }
-        }
-    }
-
     fun onGoogleAuthError(message: String) {
         _backendStatus.update {
             it.copy(
@@ -722,100 +711,62 @@ class StudioViewModel(
         revokeSessionAndNotify()
     }
 
-    private fun connectWebSocket() {
+    private fun connectRealtime() {
         val user = _authUser.value ?: return
-        if (!CloudSqlApiClient.isConfigured) return
+        if (!SupabaseConfig.isConfigured) return
+        val appCtx = getApplication<Application>()
         reconnectJob?.cancel()
-        disconnectWebSocket(resetBackoff = false)
+        disconnectRealtime(resetBackoff = false)
         viewModelScope.launch {
-            val token = getFreshFirebaseIdToken(forceRefresh = reconnectAttempt > 0)
+            val token = SupabaseAuthManager.getFreshAccessToken(appCtx, forceRefresh = reconnectAttempt > 0)
             if (token == null) {
-                _backendStatus.value = BackendStatus(
-                    BackendConnectionState.ERROR,
-                    "Unable to fetch Firebase ID token",
-                    userEmail = user.email,
-                    userName = user.displayName,
-                )
+                _backendStatus.update {
+                    it.copy(
+                        state = BackendConnectionState.ERROR,
+                        message = "Unable to refresh Supabase session",
+                        userEmail = user.email,
+                        userName = user.displayName,
+                        realtimeConnected = false,
+                        realtimeNote = "Session token unavailable.",
+                    )
+                }
                 return@launch
             }
             _backendStatus.update {
                 it.copy(
-                    state = BackendConnectionState.CONNECTING,
-                    message = "Connecting WebSocket…",
+                    state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.CONNECTING,
+                    message = if (lastRestSyncOk) "PostgREST sync · joining Realtime…" else "Connecting Supabase Realtime…",
                     userEmail = user.email,
                     userName = user.displayName,
-                    wsConnected = false,
+                    realtimeConnected = false,
+                    webUrl = SupabaseConfig.getSyncedWebUrl(appCtx),
                 )
             }
-            activeWebSocket = CloudSqlApiClient.openWebSocket(
-                token = token,
-                onOpen = {
-                    // Auth frame is sent immediately inside CloudSqlApiClient.onOpen;
-                    // wait for `{ "type": "ready" }` before marking wsConnected = true.
-                    _backendStatus.update {
-                        it.copy(
-                            state = BackendConnectionState.CONNECTING,
-                            message = "Authenticating WebSocket…",
-                            userEmail = user.email,
-                            userName = user.displayName,
-                        )
-                    }
-                },
-                onMessage = { raw ->
-                    handleWebSocketFrame(raw, user)
-                },
-                onFailure = { reason, httpCode ->
-                    activeWebSocket = null
-                    val is404 = httpCode == 404 || reason.contains("404")
-                    val pathShown = CloudSqlApiClient.cachedSpec?.wsPath ?: "/ws"
-                    wsGot404 = is404
-                    startRestFallbackPolling()
-                    _backendStatus.update {
-                        val fallbackMsg = if (is404) {
-                            if (lastRestSyncOk) "Live REST sync · WS $pathShown 404"
-                            else "WS $pathShown returned 404 — retrying REST…"
-                        } else {
-                            if (lastRestSyncOk) "Live REST sync · reconnecting WS"
-                            else "Reconnecting ($reason)"
-                        }
-                        it.copy(
-                            state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.ERROR,
-                            message = fallbackMsg,
-                            wsConnected = false,
-                            wsPath = pathShown,
-                            wsNote = if (is404) {
-                                "WebSocket $pathShown returned HTTP 404 (not forwarded or missing on server) — syncing via REST every 5s."
-                            } else {
-                                reason
-                            },
-                        )
-                    }
-                    scheduleWebSocketReconnect(slowBackoff = is404)
-                },
-                onClosed = {
-                    activeWebSocket = null
-                    if (_authUser.value != null) {
-                        startRestFallbackPolling()
-                        _backendStatus.update {
-                            it.copy(
-                                state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.CONNECTING,
-                                message = if (lastRestSyncOk) "Live REST sync · reconnecting WS" else "WebSocket closed — reconnecting…",
-                                wsConnected = false,
-                            )
-                        }
-                        scheduleWebSocketReconnect()
-                    }
-                },
-            )
+            val session = SupabaseRealtimeClient.connect(token) { event ->
+                handleRealtimeEvent(event, user)
+            }
+            if (session == null) {
+                startRestFallbackPolling()
+                _backendStatus.update {
+                    it.copy(
+                        state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.ERROR,
+                        message = if (lastRestSyncOk) "PostgREST sync · Realtime unavailable" else "Realtime URL invalid",
+                        realtimeConnected = false,
+                        realtimeNote = "Could not build Supabase Realtime WebSocket URL.",
+                    )
+                }
+            } else {
+                activeRealtime = session
+            }
         }
     }
 
     private fun startRestFallbackPolling() {
-        if (restPollJob?.isActive == true || _authUser.value == null || !CloudSqlApiClient.isConfigured) return
+        if (restPollJob?.isActive == true || _authUser.value == null || !SupabaseConfig.isConfigured) return
         restPollJob = viewModelScope.launch {
-            while (_authUser.value != null && activeWebSocket == null && CloudSqlApiClient.isConfigured) {
+            while (_authUser.value != null && activeRealtime == null && SupabaseConfig.isConfigured) {
                 delay(5000L)
-                if (_authUser.value != null && !_backendStatus.value.wsConnected) {
+                if (_authUser.value != null && !_backendStatus.value.realtimeConnected) {
                     syncSnapshotFromBackend(showToast = false)
                 }
             }
@@ -827,20 +778,20 @@ class StudioViewModel(
         restPollJob = null
     }
 
-    private fun scheduleWebSocketReconnect(slowBackoff: Boolean = false) {
-        if (_authUser.value == null || !CloudSqlApiClient.isConfigured) return
+    private fun scheduleRealtimeReconnect(slowBackoff: Boolean = false) {
+        if (_authUser.value == null || !SupabaseConfig.isConfigured) return
         reconnectJob?.cancel()
         val delaySec = if (slowBackoff) 60L else minOf(30L, 1L shl reconnectAttempt.coerceAtMost(5))
         if (!slowBackoff) reconnectAttempt++
         reconnectJob = viewModelScope.launch {
             delay(delaySec * 1000L)
-            if (_authUser.value != null && activeWebSocket == null) {
-                connectWebSocket()
+            if (_authUser.value != null && activeRealtime == null) {
+                connectRealtime()
             }
         }
     }
 
-    private fun disconnectWebSocket(resetBackoff: Boolean = true) {
+    private fun disconnectRealtime(resetBackoff: Boolean = true) {
         if (resetBackoff) {
             reconnectJob?.cancel()
             reconnectJob = null
@@ -848,10 +799,9 @@ class StudioViewModel(
             invalidateSyncJob?.cancel()
             invalidateSyncJob = null
             reconnectAttempt = 0
-            wsGot404 = false
         }
-        activeWebSocket?.close(1000, "client_disconnect")
-        activeWebSocket = null
+        activeRealtime?.close()
+        activeRealtime = null
     }
 
     private fun scheduleInvalidatedSync() {
@@ -875,194 +825,252 @@ class StudioViewModel(
         _particles.update { (it + burst).takeLast(30) }
     }
 
-    private fun handleWebSocketFrame(raw: String, user: AuthenticatedUser) {
+    private fun handleBigDickPayload(payload: JSONObject) {
+        val eventId = payload.optString("id")
+        if (eventId.isNotBlank() && !markSoundboardSeen(eventId)) return
+        val clip = SoundboardCatalog.findClip(
+            SoundboardKind.BIG_DICK,
+            payload.optString("clipId"),
+        )
+        lastBigDickClipId = clip.id
+        soundboardPlayer.play(clip)
+        val who = payload.optString("displayName").ifBlank { "Someone" }
+        val note = payload.optString("note").takeIf { it != "null" }.orEmpty()
+        val isOwn = payload.optString("userId") == remoteUserId
+        val body = if (note.isNotBlank()) "$who: $note" else "$who · “${clip.quote}”"
+        _toast.value = if (isOwn) {
+            "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
+        } else {
+            "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
+        }
+        dispatchRoomAlert(
+            kind = NotificationKind.SOUNDBOARD_ALERTS,
+            title = "Soundboard alert",
+            body = body,
+            dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
+            isOwnAction = isOwn,
+        )
+    }
+
+    private fun handleRealtimeEvent(event: SupabaseRealtimeEvent, user: AuthenticatedUser) {
         if (!hasAuthorizedSession()) return
+        val appCtx = getApplication<Application>()
         viewModelScope.launch {
             if (!hasAuthorizedSession()) return@launch
-            val json = runCatching { JSONObject(raw) }.getOrNull() ?: return@launch
-            when (json.optString("type")) {
-                "error", "unauthorized", "forbidden" -> {
-                    val code = json.optInt("code", json.optInt("status", 0))
-                    val type = json.optString("type")
-                    if (type == "unauthorized" || type == "forbidden" || code == 401 || code == 403) {
-                        revokeSessionAndNotify()
-                        return@launch
-                    }
-                }
-                "ready" -> {
+            when (event) {
+                SupabaseRealtimeEvent.Joined -> {
                     reconnectAttempt = 0
-                    wsGot404 = false
                     stopRestFallbackPolling()
                     _backendStatus.update {
                         it.copy(
                             state = BackendConnectionState.CONNECTED,
-                            message = "Live WebSocket · ${user.displayName}",
+                            message = "Live Supabase · ${user.displayName}",
                             userEmail = user.email,
                             userName = user.displayName,
-                            wsConnected = true,
-                            wsNote = null,
+                            realtimeConnected = true,
+                            realtimeNote = null,
                         )
                     }
-                    CloudSqlApiClient.sendHeartbeat()
+                    SupabaseClient.sendHeartbeat(appCtx)
                     syncSnapshotFromBackend(showToast = false)
                 }
-                "pong", "ack", "auth_ok" -> Unit
-                "room:invalidate",
-                "video:playing",
-                "radio:state",
-                "queue:play",
-                "queue:next",
-                "queue:update",
-                "now_playing",
-                "video:sync",
-                "player:sync",
-                -> {
-                    if (json.has("queue") || json.has("now_playing") || json.has("nowPlaying")) {
-                        applyRemoteSnapshotAndAlerts(CloudSqlApiClient.parseSnapshot(json), user)
-                    } else {
-                        scheduleInvalidatedSync()
-                    }
-                }
-                "reaction:burst" -> {
-                    val emoji = json.optString("emoji").ifBlank { "😂" }
-                    spawnBurstParticles(emoji)
-                }
-                "cheers:burst" -> {
-                    val cheer = json.optJSONObject("cheer")
-                    val senderUuid = cheer?.optString("user_id").orEmpty()
-                    val senderName = syncedMaps.profileIdToUser[senderUuid]?.displayName ?: "The room"
-                    val state = uiState.value.roomState
-                    val total = state.rafaelDrinks + state.texasDrinks
-                    _beerCheer.value = BeerCheerEvent(senderName, total, System.currentTimeMillis())
-                }
-                "big_dick" -> {
-                    val payload = json.optJSONObject("payload")
-                    val eventId = payload?.optString("id").orEmpty()
-                    if (eventId.isBlank() || markSoundboardSeen(eventId)) {
-                        val clip = SoundboardCatalog.findClip(
-                            SoundboardKind.BIG_DICK,
-                            payload?.optString("clipId"),
-                        )
-                        lastBigDickClipId = clip.id
-                        soundboardPlayer.play(clip)
-                        val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
-                        val note = payload?.optString("note").orEmpty()
-                        val isOwn = payload?.optString("userId") == remoteUserId
-                        val body = if (note.isNotBlank()) "$who: $note" else "$who · “${clip.quote}”"
-                        _toast.value = if (isOwn) {
-                            "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
-                        } else {
-                            "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
-                        }
-                        dispatchRoomAlert(
-                            kind = NotificationKind.SOUNDBOARD_ALERTS,
-                            title = "Soundboard alert",
-                            body = body,
-                            dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
-                            isOwnAction = isOwn,
-                        )
-                    }
-                }
-                "room:broadcast" -> {
-                    val channel = json.optString("channel")
-                    val event = json.optString("event")
-                    val payload = json.optJSONObject("payload")
-                    when (channel) {
-                        "christmas" -> {
-                            val enabled = payload?.optBoolean("enabled", event == "on") ?: (event == "on")
-                            repository.updateRoomState { it.copy(christmasMode = enabled) }
-                        }
-                        "ffxiv" -> {
-                            val enabled = payload?.optBoolean("enabled", event == "on") ?: (event == "on")
-                            repository.updateRoomState { it.copy(ffxivMode = enabled) }
-                        }
-                        "im_pissed" -> {
-                            val eventId = payload?.optString("id").orEmpty()
-                            if (eventId.isBlank() || markSoundboardSeen(eventId)) {
-                                val clip = SoundboardCatalog.findClip(
-                                    SoundboardKind.IM_PISSED,
-                                    payload?.optString("clipId"),
-                                )
-                                lastImPissedClipId = clip.id
-                                soundboardPlayer.play(clip)
-                                val who = payload?.optString("displayName").orEmpty().ifBlank { "Room member" }
-                                val isOwn = payload?.optString("userId") == remoteUserId
-                                _toast.value = if (isOwn) {
-                                    "${clip.emoji} I'M PISSED! · “${clip.quote}”"
-                                } else {
-                                    "${clip.emoji} $who is PISSED! · “${clip.quote}”"
-                                }
-                            }
-                        }
-                        "big_dick" -> {
-                            val eventId = payload?.optString("id").orEmpty()
-                            if (eventId.isBlank() || markSoundboardSeen(eventId)) {
-                                val clip = SoundboardCatalog.findClip(
-                                    SoundboardKind.BIG_DICK,
-                                    payload?.optString("clipId"),
-                                )
-                                lastBigDickClipId = clip.id
-                                soundboardPlayer.play(clip)
-                                val who = payload?.optString("displayName").orEmpty().ifBlank { "Someone" }
-                                val isOwn = payload?.optString("userId") == remoteUserId
-                                _toast.value = if (isOwn) {
-                                    "${clip.emoji} GOING BIG DICK! · “${clip.quote}”"
-                                } else {
-                                    "${clip.emoji} $who is GOING BIG DICK! · “${clip.quote}”"
-                                }
-                                dispatchRoomAlert(
-                                    kind = NotificationKind.SOUNDBOARD_ALERTS,
-                                    title = "Soundboard alert",
-                                    body = "$who · “${clip.quote}”",
-                                    dedupKey = "soundboard:${eventId.ifBlank { (System.currentTimeMillis() / 3000L).toString() }}",
-                                    isOwnAction = isOwn,
+                is SupabaseRealtimeEvent.JoinError -> {
+                    activeRealtime?.close()
+                    activeRealtime = null
+                    when {
+                        event.isAuthExpired -> {
+                            reconnectAttempt = maxOf(reconnectAttempt, 1)
+                            startRestFallbackPolling()
+                            _backendStatus.update {
+                                it.copy(
+                                    state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.CONNECTING,
+                                    message = if (lastRestSyncOk) "PostgREST sync · refreshing session" else "Refreshing session…",
+                                    realtimeConnected = false,
+                                    realtimeNote = event.reason,
                                 )
                             }
+                            scheduleRealtimeReconnect()
                         }
-                        "notifications" -> {
-                            val title = payload?.optString("title").orEmpty().ifBlank { "Room update" }
-                            val body = payload?.optString("body").orEmpty().ifBlank { event }
-                            dispatchRoomAlert(
-                                kind = NotificationKind.STATUS_CHANGES,
-                                title = title,
-                                body = body,
-                                dedupKey = "broadcast:$channel:$event:${System.currentTimeMillis() / 4000L}",
-                                isOwnAction = payload?.optString("userId") == remoteUserId,
-                            )
+                        event.isAuthInvalid -> {
+                            val check = SupabaseClient.verifyAuthorizedUser(appCtx, user.uid)
+                            val me = check.getOrNull()
+                            val err = check.exceptionOrNull()
+                            if (err is HttpAuthException || (check.isSuccess && !SupabaseClient.isAuthorizedMe(me, user.uid))) {
+                                revokeSessionAndNotify()
+                            } else {
+                                startRestFallbackPolling()
+                                _backendStatus.update {
+                                    it.copy(
+                                        state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.ERROR,
+                                        message = if (lastRestSyncOk) "PostgREST sync · reconnecting Realtime" else "Realtime auth error",
+                                        realtimeConnected = false,
+                                        realtimeNote = event.reason,
+                                    )
+                                }
+                                scheduleRealtimeReconnect()
+                            }
                         }
-                        "video_sync", "video", "player", "playback", "queue" -> {
-                            val senderId = payload?.optString("userId")?.takeIf { it.isNotBlank() }
-                            if (senderId == null || senderId != remoteUserId) {
-                                if (event in setOf("play", "switch", "next", "resync", "seek", "sync")) {
-                                    userPausedPlaybackKey = null
-                                    if (!isRadioOn()) {
-                                        _isVideoPlaying.value = true
+                        else -> {
+                            startRestFallbackPolling()
+                            _backendStatus.update {
+                                it.copy(
+                                    state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.ERROR,
+                                    message = if (lastRestSyncOk) "PostgREST sync · reconnecting Realtime" else "Realtime rejected (${event.reason})",
+                                    realtimeConnected = false,
+                                    realtimeNote = event.reason,
+                                )
+                            }
+                            scheduleRealtimeReconnect()
+                        }
+                    }
+                }
+                is SupabaseRealtimeEvent.PostgresChange -> {
+                    val record = event.record
+                    when (event.table) {
+                        "video_reactions" -> if (event.eventType.equals("INSERT", ignoreCase = true) && record != null) {
+                            if (record.optString("user_id") != remoteUserId) {
+                                val emoji = when (record.optString("emoji").lowercase()) {
+                                    "laugh", "😂" -> "😂"
+                                    "angry", "😡" -> "😡"
+                                    "cry", "😭" -> "😭"
+                                    else -> record.optString("emoji").ifBlank { "😂" }
+                                }
+                                spawnBurstParticles(emoji)
+                            }
+                        }
+                        "beer_cheers" -> if (event.eventType.equals("INSERT", ignoreCase = true)) {
+                            val senderUuid = record?.optString("user_id").orEmpty()
+                            val senderName = syncedMaps.profileIdToUser[senderUuid]?.displayName ?: "The room"
+                            val state = uiState.value.roomState
+                            val total = state.rafaelDrinks + state.texasDrinks
+                            _beerCheer.value = BeerCheerEvent(senderName, total, System.currentTimeMillis())
+                        }
+                        "party_state" -> if (record != null && record.has("web_url")) {
+                            val rawWebUrl = if (record.isNull("web_url")) null else record.optString("web_url")
+                            val effective = SupabaseConfig.updateSyncedWebUrl(appCtx, rawWebUrl)
+                            _backendStatus.update { it.copy(webUrl = effective) }
+                        }
+                    }
+                    scheduleInvalidatedSync()
+                }
+                is SupabaseRealtimeEvent.Broadcast -> {
+                    when (event.event) {
+                        "big_dick" -> handleBigDickPayload(event.payload)
+                        "room:broadcast" -> {
+                            val channel = event.payload.optString("channel")
+                            val bEvent = event.payload.optString("event")
+                            val payload = event.payload.optJSONObject("payload") ?: JSONObject()
+                            when (channel) {
+                                "christmas" -> {
+                                    val enabled = when {
+                                        payload.has("on") -> payload.optBoolean("on")
+                                        payload.has("enabled") -> payload.optBoolean("enabled")
+                                        else -> bEvent == "on"
+                                    }
+                                    repository.updateRoomState { it.copy(christmasMode = enabled) }
+                                }
+                                "ffxiv" -> {
+                                    val enabled = when {
+                                        payload.has("on") -> payload.optBoolean("on")
+                                        payload.has("enabled") -> payload.optBoolean("enabled")
+                                        else -> bEvent == "on"
+                                    }
+                                    repository.updateRoomState { it.copy(ffxivMode = enabled) }
+                                }
+                                "im_pissed" -> {
+                                    val eventId = payload.optString("id")
+                                    if (eventId.isBlank() || markSoundboardSeen(eventId)) {
+                                        val clip = SoundboardCatalog.findClip(
+                                            SoundboardKind.IM_PISSED,
+                                            payload.optString("clipId"),
+                                        )
+                                        lastImPissedClipId = clip.id
+                                        soundboardPlayer.play(clip)
+                                        val who = payload.optString("displayName").ifBlank { "Room member" }
+                                        val isOwn = payload.optString("userId") == remoteUserId
+                                        _toast.value = if (isOwn) {
+                                            "${clip.emoji} I'M PISSED! · “${clip.quote}”"
+                                        } else {
+                                            "${clip.emoji} $who is PISSED! · “${clip.quote}”"
+                                        }
                                     }
                                 }
-                                scheduleInvalidatedSync()
+                                "big_dick" -> handleBigDickPayload(payload)
+                                "notifications" -> {
+                                    val title = payload.optString("title").ifBlank { "Room update" }
+                                    val body = payload.optString("body").ifBlank { bEvent }
+                                    dispatchRoomAlert(
+                                        kind = NotificationKind.STATUS_CHANGES,
+                                        title = title,
+                                        body = body,
+                                        dedupKey = "broadcast:$channel:$bEvent:${System.currentTimeMillis() / 4000L}",
+                                        isOwnAction = payload.optString("userId") == remoteUserId,
+                                    )
+                                }
+                                "video_sync", "video", "player", "playback", "queue" -> {
+                                    val senderId = payload.optString("userId").takeIf { it.isNotBlank() }
+                                    if (senderId == null || senderId != remoteUserId) {
+                                        if (bEvent in setOf("play", "switch", "next", "resync", "seek", "sync")) {
+                                            userPausedPlaybackKey = null
+                                            if (!isRadioOn()) {
+                                                _isVideoPlaying.value = true
+                                            }
+                                        }
+                                        scheduleInvalidatedSync()
+                                    }
+                                }
+                                "radio", "party", "party_state" -> {
+                                    scheduleInvalidatedSync()
+                                }
                             }
                         }
-                        "radio", "party", "party_state" -> {
-                            scheduleInvalidatedSync()
+                    }
+                }
+                is SupabaseRealtimeEvent.SystemStatus -> {
+                    if (event.status.equals("error", ignoreCase = true) &&
+                        event.message.contains("expired", ignoreCase = true)
+                    ) {
+                        val fresh = SupabaseAuthManager.getFreshAccessToken(appCtx, forceRefresh = true)
+                        if (fresh != null) {
+                            activeRealtime?.pushAccessToken(fresh)
+                        } else {
+                            reconnectAttempt = maxOf(reconnectAttempt, 1)
+                            activeRealtime?.close()
+                            activeRealtime = null
+                            startRestFallbackPolling()
+                            scheduleRealtimeReconnect()
                         }
                     }
                 }
-                "snapshot" -> {
-                    val snapshotObj = json.optJSONObject("data") ?: json.optJSONObject("payload") ?: json
-                    applyRemoteSnapshotAndAlerts(CloudSqlApiClient.parseSnapshot(snapshotObj), user)
-                }
-                else -> {
-                    if (
-                        json.has("queue") ||
-                        json.has("queue_items") ||
-                        json.has("queueItems") ||
-                        json.has("now_playing") ||
-                        json.has("nowPlaying") ||
-                        json.has("party_state") ||
-                        json.has("party")
-                    ) {
-                        applyRemoteSnapshotAndAlerts(CloudSqlApiClient.parseSnapshot(json), user)
+                is SupabaseRealtimeEvent.ChannelClosed -> {
+                    activeRealtime = null
+                    if (_authUser.value != null) {
+                        startRestFallbackPolling()
+                        _backendStatus.update {
+                            it.copy(
+                                state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.CONNECTING,
+                                message = if (lastRestSyncOk) "PostgREST sync · reconnecting Realtime" else "Realtime closed — reconnecting…",
+                                realtimeConnected = false,
+                            )
+                        }
+                        scheduleRealtimeReconnect()
                     }
+                }
+                is SupabaseRealtimeEvent.Failure -> {
+                    activeRealtime = null
+                    if (event.httpCode == 401) {
+                        reconnectAttempt = maxOf(reconnectAttempt, 1)
+                    }
+                    startRestFallbackPolling()
+                    _backendStatus.update {
+                        it.copy(
+                            state = if (lastRestSyncOk) BackendConnectionState.CONNECTED else BackendConnectionState.ERROR,
+                            message = if (lastRestSyncOk) "PostgREST sync · reconnecting Realtime" else "Reconnecting (${event.reason})",
+                            realtimeConnected = false,
+                            realtimeNote = event.reason,
+                        )
+                    }
+                    scheduleRealtimeReconnect()
                 }
             }
         }
@@ -1216,23 +1224,23 @@ class StudioViewModel(
         user: AuthenticatedUser,
     ): Boolean {
         if (!hasAuthorizedSession()) return false
-        if (!CloudSqlApiClient.isAuthorizedMe(snapshot.me, user.uid)) {
+        if (!SupabaseClient.isAuthorizedMe(snapshot.me, user.uid)) {
             revokeSessionAndNotify()
             return false
         }
+        val appCtx = getApplication<Application>()
         val effectiveUserId = snapshot.me!!.userId
         remoteUserId = effectiveUserId
-        NotificationCenter.saveRemoteUserId(getApplication(), effectiveUserId)
+        NotificationCenter.saveRemoteUserId(appCtx, effectiveUserId)
         syncedMaps = repository.applyRemoteSnapshot(snapshot, effectiveUserId)
         _activeUserIdVerified.value = syncedMaps.myRoomUser?.id
         reconcileRemoteVideoSync(syncedMaps.playbackSync)
         reconcileRemoteRadioSync(syncedMaps.sharedRadioStationId, snapshot.customStations)
-        NotificationCenter.processSnapshotForAlerts(getApplication(), snapshot, user.uid)
+        NotificationCenter.processSnapshotForAlerts(appCtx, snapshot, user.uid)
         lastRestSyncOk = true
         _backendStatus.update {
             val modeText = when {
-                it.wsConnected -> "Live WebSocket · ${user.displayName}"
-                wsGot404 -> "Live REST sync · ${user.displayName}"
+                it.realtimeConnected -> "Live Supabase · ${user.displayName}"
                 else -> "Synced · ${user.displayName}"
             }
             it.copy(
@@ -1241,6 +1249,7 @@ class StudioViewModel(
                 userEmail = user.email,
                 userName = user.displayName,
                 lastSyncedAtMs = System.currentTimeMillis(),
+                webUrl = SupabaseConfig.getSyncedWebUrl(appCtx),
             )
         }
         return true
@@ -1249,10 +1258,10 @@ class StudioViewModel(
     private suspend fun syncSnapshotFromBackend(showToast: Boolean): Boolean {
         val user = _authUser.value ?: return false
         if (!hasAuthorizedSession()) return false
-        return CloudSqlApiClient.pullRoomSnapshot().fold(
+        return SupabaseClient.pullRoomSnapshot(getApplication()).fold(
             onSuccess = { snapshot ->
                 val ok = applyRemoteSnapshotAndAlerts(snapshot, user)
-                if (ok && showToast) _toast.value = "Synced with Cloud SQL backend!"
+                if (ok && showToast) _toast.value = "Synced with Supabase!"
                 ok
             },
             onFailure = { err ->
@@ -1279,7 +1288,7 @@ class StudioViewModel(
         if (!hasAuthorizedSession()) return
         viewModelScope.launch {
             action().onSuccess {
-                if (activeWebSocket == null && hasAuthorizedSession()) {
+                if (activeRealtime == null && hasAuthorizedSession()) {
                     syncSnapshotFromBackend(showToast = false)
                 }
             }.onFailure { err ->
@@ -1297,7 +1306,7 @@ class StudioViewModel(
         viewModelScope.launch {
             val nextOn = !uiState.value.roomState.partyMode
             repository.updateRoomState { it.copy(partyMode = nextOn) }
-            pushIfSignedIn { CloudSqlApiClient.setPartyMode(nextOn) }
+            pushIfSignedIn { SupabaseClient.setPartyMode(getApplication(), nextOn) }
         }
     }
 
@@ -1306,11 +1315,13 @@ class StudioViewModel(
         viewModelScope.launch {
             val nextOn = !uiState.value.roomState.christmasMode
             repository.updateRoomState { it.copy(christmasMode = nextOn) }
-            CloudSqlApiClient.sendWsBroadcast(
-                activeWebSocket,
+            activeRealtime?.sendRoomBroadcast(
                 channel = "christmas",
-                event = if (nextOn) "on" else "off",
-                payload = JSONObject().put("enabled", nextOn),
+                event = "christmas_toggle",
+                payload = JSONObject()
+                    .put("on", nextOn)
+                    .put("enabled", nextOn)
+                    .put("by", uiState.value.displayNameOf(uiState.value.activeUser)),
             )
         }
     }
@@ -1320,11 +1331,13 @@ class StudioViewModel(
         viewModelScope.launch {
             val nextOn = !uiState.value.roomState.ffxivMode
             repository.updateRoomState { it.copy(ffxivMode = nextOn) }
-            CloudSqlApiClient.sendWsBroadcast(
-                activeWebSocket,
+            activeRealtime?.sendRoomBroadcast(
                 channel = "ffxiv",
-                event = if (nextOn) "on" else "off",
-                payload = JSONObject().put("enabled", nextOn),
+                event = "ffxiv_toggle",
+                payload = JSONObject()
+                    .put("on", nextOn)
+                    .put("enabled", nextOn)
+                    .put("by", uiState.value.displayNameOf(uiState.value.activeUser)),
             )
         }
     }
@@ -1362,7 +1375,7 @@ class StudioViewModel(
             .put("context", "radio")
             .put("note", JSONObject.NULL)
             .put("at", System.currentTimeMillis())
-        CloudSqlApiClient.sendWsBigDick(activeWebSocket, payload)
+        activeRealtime?.sendBigDick(payload)
     }
 
     fun triggerImPissed(clipId: String? = null) {
@@ -1386,8 +1399,7 @@ class StudioViewModel(
             .put("displayName", uiState.value.displayNameOf(me))
             .put("context", "radio")
             .put("at", System.currentTimeMillis())
-        CloudSqlApiClient.sendWsBroadcast(
-            activeWebSocket,
+        activeRealtime?.sendRoomBroadcast(
             channel = "im_pissed",
             event = "im_pissed",
             payload = payload,
@@ -1404,6 +1416,11 @@ class StudioViewModel(
         _isVideoPlaying.value = nextPlaying
         if (!nextPlaying) {
             userPausedPlaybackKey = _videoSync.value.playbackKey.ifBlank { "local_pause" }
+            viewModelScope.launch {
+                SupabaseClient.touchPlayback(getApplication()).onFailure { err ->
+                    if (err is HttpAuthException) revokeSessionAndNotify()
+                }
+            }
         } else {
             userPausedPlaybackKey = null
             val current = uiState.value.currentQueueItem
@@ -1412,6 +1429,11 @@ class StudioViewModel(
                 playQueueItem(current)
             } else {
                 _videoSync.update { it.copy(syncRevision = it.syncRevision + 1L) }
+                viewModelScope.launch {
+                    SupabaseClient.resumePlayback(getApplication()).onFailure { err ->
+                        if (err is HttpAuthException) revokeSessionAndNotify()
+                    }
+                }
             }
         }
     }
@@ -1460,9 +1482,8 @@ class StudioViewModel(
             repository.markQueuePlaying(item)
             _isVideoPlaying.value = true
             remoteId?.let { rid ->
-                pushIfSignedIn { CloudSqlApiClient.playQueueItem(rid) }
-                CloudSqlApiClient.sendWsBroadcast(
-                    activeWebSocket,
+                pushIfSignedIn { SupabaseClient.playQueueItem(getApplication(), rid) }
+                activeRealtime?.sendRoomBroadcast(
                     channel = "video_sync",
                     event = "play",
                     payload = JSONObject()
@@ -1503,14 +1524,13 @@ class StudioViewModel(
             repository.markQueuePlaying(next)
             _isVideoPlaying.value = true
             if (currentRemoteId != null) {
-                pushIfSignedIn { CloudSqlApiClient.playNextQueueItem(currentRemoteId) }
+                pushIfSignedIn { SupabaseClient.playNextQueueItem(getApplication(), currentRemoteId) }
             } else {
                 nextRemoteId?.let { remoteId ->
-                    pushIfSignedIn { CloudSqlApiClient.playQueueItem(remoteId) }
+                    pushIfSignedIn { SupabaseClient.playQueueItem(getApplication(), remoteId) }
                 }
             }
-            CloudSqlApiClient.sendWsBroadcast(
-                activeWebSocket,
+            activeRealtime?.sendRoomBroadcast(
                 channel = "video_sync",
                 event = "next",
                 payload = JSONObject()
@@ -1529,7 +1549,7 @@ class StudioViewModel(
         viewModelScope.launch {
             repository.addQueueItem(cleanTitle, cleanUrl, me.id)
             _toast.value = "Added to queue"
-            pushIfSignedIn { CloudSqlApiClient.addQueueItem(cleanTitle, cleanUrl) }
+            pushIfSignedIn { SupabaseClient.addQueueItem(getApplication(), cleanTitle, cleanUrl) }
         }
     }
 
@@ -1540,7 +1560,7 @@ class StudioViewModel(
         userStoppedRadioStationId = null
         _onAirSeconds.value = 0L
         radioPlayer.stop()
-        pushIfSignedIn { CloudSqlApiClient.setSharedRadioStation(null) }
+        pushIfSignedIn { SupabaseClient.setSharedRadioStation(getApplication(), null) }
         return true
     }
 
@@ -1566,7 +1586,7 @@ class StudioViewModel(
             }
             if (_omnibarState.value.query.trim() != trimmed) return@launch
             _omnibarState.update { it.copy(isLoading = true, error = null) }
-            CloudSqlApiClient.searchYouTube(trimmed, limit = 6, suggestLimit = 5)
+            SupabaseClient.searchYouTube(getApplication(), trimmed, limit = 6, suggestLimit = 5)
                 .onSuccess { result ->
                     if (_omnibarState.value.query.trim() != trimmed) return@onSuccess
                     _omnibarState.update {
@@ -1613,7 +1633,7 @@ class StudioViewModel(
         viewModelScope.launch {
             var resolvedTitle = title.trim()
             if (resolvedTitle.isBlank()) {
-                val meta = CloudSqlApiClient.fetchLinkMeta(cleanUrl).getOrNull()
+                val meta = SupabaseClient.fetchLinkMeta(getApplication(), cleanUrl).getOrNull()
                 resolvedTitle = meta?.optString("title")?.takeIf { it.isNotBlank() && it != "null" }
                     ?: OmnibarSearchEngine.detectMediaLink(cleanUrl)?.fallbackTitle
                     ?: cleanUrl
@@ -1643,7 +1663,8 @@ class StudioViewModel(
                 } else {
                     "Now playing on both screens"
                 }
-                CloudSqlApiClient.addQueueItem(
+                SupabaseClient.addQueueItem(
+                    context = getApplication(),
                     title = resolvedTitle,
                     url = cleanUrl,
                     playNow = true,
@@ -1664,7 +1685,8 @@ class StudioViewModel(
                 }
                 _toast.value = "Added to shared queue"
                 pushIfSignedIn {
-                    CloudSqlApiClient.addQueueItem(
+                    SupabaseClient.addQueueItem(
+                        context = getApplication(),
                         title = resolvedTitle,
                         url = cleanUrl,
                         playNow = false,
@@ -1680,9 +1702,8 @@ class StudioViewModel(
         val newVote = if (item.myVote == pressed) 0 else pressed
         viewModelScope.launch {
             repository.voteQueueItem(item, pressed)
-            val uid = remoteUserId ?: return@launch
             syncedMaps.queueLocalToRemote[item.id]?.let { remoteId ->
-                pushIfSignedIn { CloudSqlApiClient.voteQueueItem(remoteId, uid, newVote) }
+                pushIfSignedIn { SupabaseClient.voteQueueItem(getApplication(), remoteId, newVote) }
             }
         }
     }
@@ -1698,7 +1719,7 @@ class StudioViewModel(
             val uid = remoteUserId
             syncedMaps.queueLocalToRemote[item.id]?.let { remoteId ->
                 if (!uid.isNullOrBlank()) {
-                    pushIfSignedIn { CloudSqlApiClient.removeQueueItem(remoteId, uid) }
+                    pushIfSignedIn { SupabaseClient.removeQueueItem(getApplication(), remoteId, uid) }
                 }
             }
         }
@@ -1712,7 +1733,7 @@ class StudioViewModel(
             viewModelScope.launch {
                 repository.reactToQueueItem(item, kind)
                 syncedMaps.queueLocalToRemote[item.id]?.let { remoteId ->
-                    pushIfSignedIn { CloudSqlApiClient.sendReaction(remoteId, emoji) }
+                    pushIfSignedIn { SupabaseClient.sendReaction(getApplication(), remoteId, kind) }
                 }
             }
         }
@@ -1737,7 +1758,7 @@ class StudioViewModel(
                 val updatedRecent = (listOf(station.id) + state.recentStationIdsCsv.split(",").filter { it.isNotBlank() && it != station.id }).take(12)
                 state.copy(recentStationIdsCsv = updatedRecent.joinToString(","))
             }
-            pushIfSignedIn { CloudSqlApiClient.setSharedRadioStation(remoteStationId) }
+            pushIfSignedIn { SupabaseClient.setSharedRadioStation(getApplication(), remoteStationId) }
         }
     }
 
@@ -1812,7 +1833,7 @@ class StudioViewModel(
         viewModelScope.launch {
             repository.addCustomStation(name, url, category.id, me.id)
             _toast.value = "Added custom station: $name"
-            pushIfSignedIn { CloudSqlApiClient.addCustomStation(name, url, category.id) }
+            pushIfSignedIn { SupabaseClient.addCustomStation(getApplication(), name, url, category.id) }
         }
     }
 
@@ -1826,6 +1847,12 @@ class StudioViewModel(
         }
         viewModelScope.launch {
             repository.deleteCustomStation(dbId)
+            val uid = remoteUserId
+            syncedMaps.stationLocalToRemote[dbId]?.let { remoteId ->
+                if (!uid.isNullOrBlank()) {
+                    pushIfSignedIn { SupabaseClient.removeCustomStation(getApplication(), remoteId, uid) }
+                }
+            }
         }
     }
 
@@ -1835,7 +1862,7 @@ class StudioViewModel(
         if (body.isBlank()) return
         viewModelScope.launch {
             repository.sendChat(me.id, body)
-            pushIfSignedIn { CloudSqlApiClient.sendChatMessage(body) }
+            pushIfSignedIn { SupabaseClient.sendChatMessage(getApplication(), body) }
         }
     }
 
@@ -1844,7 +1871,7 @@ class StudioViewModel(
         if (text.isBlank()) return
         viewModelScope.launch {
             repository.addRecommendation(text, me.id)
-            pushIfSignedIn { CloudSqlApiClient.addRecommendation(text) }
+            pushIfSignedIn { SupabaseClient.addRecommendation(getApplication(), text) }
         }
     }
 
@@ -1860,7 +1887,7 @@ class StudioViewModel(
             val uid = remoteUserId
             syncedMaps.recLocalToRemote[item.id]?.let { remoteId ->
                 if (!uid.isNullOrBlank()) {
-                    pushIfSignedIn { CloudSqlApiClient.toggleRecommendation(remoteId, nextDone, uid) }
+                    pushIfSignedIn { SupabaseClient.toggleRecommendation(getApplication(), remoteId, nextDone, uid) }
                 }
             }
         }
@@ -1874,6 +1901,12 @@ class StudioViewModel(
         }
         viewModelScope.launch {
             repository.deleteRecommendation(item.id)
+            val uid = remoteUserId
+            syncedMaps.recLocalToRemote[item.id]?.let { remoteId ->
+                if (!uid.isNullOrBlank()) {
+                    pushIfSignedIn { SupabaseClient.removeRecommendation(getApplication(), remoteId, uid) }
+                }
+            }
         }
     }
 
@@ -1882,7 +1915,7 @@ class StudioViewModel(
         val me = requireVerifiedUser() ?: return
         viewModelScope.launch {
             repository.startActivity(me.id, activityId)
-            pushIfSignedIn { CloudSqlApiClient.startActivity(activityId) }
+            pushIfSignedIn { SupabaseClient.startActivity(getApplication(), activityId) }
         }
     }
 
@@ -1890,7 +1923,7 @@ class StudioViewModel(
         val me = requireVerifiedUser() ?: return
         viewModelScope.launch {
             repository.stopActivity(me.id)
-            pushIfSignedIn { CloudSqlApiClient.stopActivity() }
+            pushIfSignedIn { SupabaseClient.stopActivity(getApplication()) }
         }
     }
 
@@ -1913,10 +1946,10 @@ class StudioViewModel(
             }
             if (delta > 0) {
                 _beerCheer.value = BeerCheerEvent(displayName, newTotal, System.currentTimeMillis())
-                pushIfSignedIn { CloudSqlApiClient.adjustDrinks(delta) }
-                pushIfSignedIn { CloudSqlApiClient.triggerCheers() }
+                pushIfSignedIn { SupabaseClient.adjustDrinks(getApplication(), delta) }
+                pushIfSignedIn { SupabaseClient.triggerCheers(getApplication()) }
             } else {
-                pushIfSignedIn { CloudSqlApiClient.adjustDrinks(delta) }
+                pushIfSignedIn { SupabaseClient.adjustDrinks(getApplication(), delta) }
             }
         }
     }
@@ -1939,10 +1972,11 @@ class StudioViewModel(
                 }
             }
             pushIfSignedIn {
-                CloudSqlApiClient.updateProfile(
+                SupabaseClient.updateProfile(
+                    getApplication(),
                     JSONObject()
                         .put("water_glasses", nextVal)
-                        .put("water_on", CloudSqlApiClient.todayIsoDate()),
+                        .put("water_on", SupabaseClient.todayIsoDate()),
                 )
             }
         }
@@ -1975,9 +2009,9 @@ class StudioViewModel(
             pushIfSignedIn {
                 val field = if (isLunch) "ate_on" else "dinner_on"
                 val patch = JSONObject()
-                if (nextChecked) patch.put(field, CloudSqlApiClient.todayIsoDate())
+                if (nextChecked) patch.put(field, SupabaseClient.todayIsoDate())
                 else patch.put(field, JSONObject.NULL)
-                CloudSqlApiClient.updateProfile(patch)
+                SupabaseClient.updateProfile(getApplication(), patch)
             }
         }
     }
@@ -1992,11 +2026,12 @@ class StudioViewModel(
             }
             _toast.value = "Saved sleep times for $displayName"
             pushIfSignedIn {
-                CloudSqlApiClient.updateProfile(
+                SupabaseClient.updateProfile(
+                    getApplication(),
                     JSONObject()
                         .put("bed_time", bed)
                         .put("wake_time", wake)
-                        .put("sleep_on", CloudSqlApiClient.todayIsoDate()),
+                        .put("sleep_on", SupabaseClient.todayIsoDate()),
                 )
             }
         }
@@ -2074,12 +2109,6 @@ class StudioViewModel(
         val stationName = state.radioState.station?.name ?: "Studio Idle Beat"
         val rafaelStats = computeFighterStats(RoomUser.RAFAEL)
         val texasStats = computeFighterStats(RoomUser.TEXAS)
-        val corner = if (pickedFighter == RoomUser.RAFAEL) "red" else "blue"
-
-        if (validBet > 0) {
-            pushIfSignedIn { CloudSqlApiClient.rumbleBet(corner, validBet) }
-        }
-        pushIfSignedIn { CloudSqlApiClient.rumbleTick(start = true) }
 
         viewModelScope.launch {
             var rHp = 100

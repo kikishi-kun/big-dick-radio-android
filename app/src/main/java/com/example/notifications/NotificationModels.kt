@@ -273,12 +273,6 @@ class NotificationPrefsStore(context: Context) {
         editor.apply()
     }
 
-    fun loadFcmToken(): String? = prefs.getString("fcm_token", null)?.takeIf { it.isNotBlank() }
-
-    fun saveFcmToken(token: String) {
-        prefs.edit().putString("fcm_token", token).apply()
-    }
-
     fun loadLastRemoteUserId(): String? =
         prefs.getString("last_remote_user_id", null)?.takeIf { it.isNotBlank() }
 
@@ -289,13 +283,14 @@ class NotificationPrefsStore(context: Context) {
         }.apply()
     }
 
-    fun loadApprovedFirebaseUid(): String? =
-        prefs.getString("approved_firebase_uid", null)?.takeIf { it.isNotBlank() }
+    fun loadApprovedUserId(): String? =
+        prefs.getString("approved_user_id", null)?.takeIf { it.isNotBlank() }
 
-    fun saveApprovedFirebaseUid(uid: String?) {
+    fun saveApprovedUserId(uid: String?) {
         prefs.edit().apply {
-            if (uid.isNullOrBlank()) remove("approved_firebase_uid")
-            else putString("approved_firebase_uid", uid)
+            remove("approved_firebase_uid")
+            if (uid.isNullOrBlank()) remove("approved_user_id")
+            else putString("approved_user_id", uid)
         }.apply()
     }
 }

@@ -320,7 +320,7 @@ class StudioRepository(private val dao: StudioDao) {
         val profileMap = mapProfilesToRoomUsers(snapshot.profiles)
         val profileSig = profileMap.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value.id}" }
 
-        val today = CloudSqlApiClient.todayIsoDate()
+        val today = SupabaseClient.todayIsoDate()
         val rProf = snapshot.profiles.find { profileMap[it.id] == RoomUser.RAFAEL }
         val tProf = snapshot.profiles.find { profileMap[it.id] == RoomUser.TEXAS }
         val effectiveUserId = snapshot.me?.userId ?: currentUserId
@@ -375,7 +375,7 @@ class StudioRepository(private val dao: StudioDao) {
                 val isPlayingMatch = obj === nowPlayingObj ||
                     obj.optString("status").equals("playing", ignoreCase = true) ||
                     (nowPlayingId != null && remoteId == nowPlayingId)
-                val playedAtMs = CloudSqlApiClient.parseIsoToMillis(obj.optString("played_at"))
+                val playedAtMs = SupabaseClient.parseIsoToMillis(obj.optString("played_at"))
                     ?: if (isPlayingMatch) snapshot.playbackSync?.startedAtMs else null
                 val localId = dao.insertQueueItem(
                     QueueItemEntity(
@@ -388,7 +388,7 @@ class StudioRepository(private val dao: StudioDao) {
                         angryCount = counts.second,
                         cryCount = counts.third,
                         playedAt = playedAtMs,
-                        createdAt = CloudSqlApiClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
+                        createdAt = SupabaseClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
                     )
                 )
                 if (remoteId.isNotBlank()) {
@@ -412,7 +412,7 @@ class StudioRepository(private val dao: StudioDao) {
                     ChatMessageEntity(
                         sender = profileMap[senderUuid]?.id ?: "",
                         body = obj.optString("body"),
-                        createdAt = CloudSqlApiClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
+                        createdAt = SupabaseClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
                     )
                 )
             }
@@ -430,7 +430,7 @@ class StudioRepository(private val dao: StudioDao) {
                         text = obj.optString("title"),
                         addedBy = profileMap[obj.optString("created_by")]?.id ?: "",
                         isDone = obj.optBoolean("done", false),
-                        createdAt = CloudSqlApiClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
+                        createdAt = SupabaseClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
                     )
                 )
                 recMap[localId] = remoteId
@@ -454,7 +454,7 @@ class StudioRepository(private val dao: StudioDao) {
                         streamUrl = obj.optString("stream_url"),
                         categoryId = obj.optString("category", "music"),
                         addedBy = profileMap[ownerUuid]?.id ?: "",
-                        createdAt = CloudSqlApiClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
+                        createdAt = SupabaseClient.parseIsoToMillis(obj.optString("created_at")) ?: System.currentTimeMillis(),
                     )
                 )
                 stationMap[localId] = remoteId
@@ -472,7 +472,7 @@ class StudioRepository(private val dao: StudioDao) {
                     ActivitySessionEntity(
                         userId = userId,
                         activityId = obj.optString("activity"),
-                        startedAt = CloudSqlApiClient.parseIsoToMillis(obj.optString("started_at")) ?: System.currentTimeMillis(),
+                        startedAt = SupabaseClient.parseIsoToMillis(obj.optString("started_at")) ?: System.currentTimeMillis(),
                         endedAt = null,
                     )
                 )
