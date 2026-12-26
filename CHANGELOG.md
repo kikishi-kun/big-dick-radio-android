@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.15 (build 65) — 2026-12-26
+- fix(config): fall back to default Supabase key when .env.example placeholder is used
+
 ## v5.14 (build 64) — 2026-12-26
 - chore(security): harden .gitignore, sanitize .env.example, scrub test PII, remove CI log
 

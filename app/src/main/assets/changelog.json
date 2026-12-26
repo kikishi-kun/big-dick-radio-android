@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.15",
+    "versionCode": 65,
+    "date": "2026-12-26",
+    "changes": [
+      "fix(config): fall back to default Supabase key when .env.example placeholder is used"
+    ]
+  },
+  {
     "version": "5.14",
     "versionCode": 64,
     "date": "2026-12-26",
