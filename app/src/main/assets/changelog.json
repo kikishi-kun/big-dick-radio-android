@@ -1,5 +1,13 @@
 [
   {
+    "version": "5.20",
+    "versionCode": 70,
+    "date": "2026-12-26",
+    "changes": [
+      "feat(soundboard): add Good Morning Howard Stern soundboard"
+    ]
+  },
+  {
     "version": "5.19",
     "versionCode": 69,
     "date": "2026-12-26",

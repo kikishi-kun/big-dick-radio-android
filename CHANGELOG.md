@@ -2,6 +2,9 @@
 
 All notable changes to Big Dick Radio are documented here and bundled directly into each APK build.
 
+## v5.20 (build 70) — 2026-12-26
+- feat(soundboard): add Good Morning Howard Stern soundboard
+
 ## v5.19 (build 69) — 2026-12-26
 - feat(ui): add support for refreshing missing update release notes
 
